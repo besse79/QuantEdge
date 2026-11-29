@@ -19,6 +19,8 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
     cutoff. Execution uses the next session's recorded open, retrospectively.
     Missing session data aborts the run; no real orders are placed.
     """
+    if currency not in ('EUR', 'USD'):
+        raise ValueError('unsupported currency')
     sessions = tuple(sessions)
     if not sessions:
         raise ValueError("sessions required")
@@ -42,7 +44,7 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                                provider=provider, currency=currency,
                                start=history_start, end=session.day,
                                as_of=session.cutoff)
-        if history[-1].day != session.day:
+        if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
         bars.append(history[-1])
         target = signal(history, session.day)
