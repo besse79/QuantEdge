@@ -1,6 +1,7 @@
 """Read-only research CLI; explicit exchange calendar manifest, no broker."""
 import argparse
 import json
+import math
 import os
 from dataclasses import asdict
 from datetime import date, datetime
@@ -39,6 +40,12 @@ def main():
                                      publication_delay_minutes=args.publication_delay)
     else:
         sessions = parse_sessions(args.sessions)
+    if not math.isfinite(args.cash) or args.cash <= 0:
+        parser.error('--cash must be finite and positive')
+    if not math.isfinite(args.fee) or args.fee < 0:
+        parser.error('--fee must be finite and nonnegative')
+    if args.history_start > min(s.day for s in sessions):
+        parser.error('--history-start must not follow the first session')
     import psycopg
     with psycopg.connect(os.environ["MKD_DSN"]) as connection:
         connection.read_only = True
