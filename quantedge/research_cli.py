@@ -20,7 +20,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instrument-id", required=True)
     parser.add_argument("--provider", required=True)
-    parser.add_argument("--currency", required=True)
+    parser.add_argument("--currency", required=True, choices=("EUR", "USD"))
     parser.add_argument("--history-start", required=True, type=date.fromisoformat)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--sessions")
