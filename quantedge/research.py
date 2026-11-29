@@ -28,6 +28,8 @@ def performance(result, initial_cash):
             "trade_count": len(result.trades), "paper_eligible": False}
 
 def run_momentum(connection, **kwargs):
+    if kwargs.get('currency') not in ('EUR', 'USD'):
+        raise ValueError('only EUR and USD are supported')
     result = run_mkd_backtest(connection, signal=momentum_signal, **kwargs)
     cash = kwargs.get("initial_cash", 500.0)
     metrics = performance(result, cash)
