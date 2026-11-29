@@ -1,5 +1,5 @@
 """PAPER execution adapter for independently qualified next-session fills."""
-from datetime import datetime
+from datetime import date, datetime
 from .paper_ledger import record_simulated_trade
 
 def execute_batch(connection, intents, fills, *, authorized=False):
@@ -18,7 +18,12 @@ def execute_batch(connection, intents, fills, *, authorized=False):
         if fill["instrument_id"]!=intent["instrument_id"]:
             raise ValueError("instrument mismatch")
         signal, execution, available=(datetime.fromisoformat(fill[k]) for k in ("signal_at","executed_at","available_at"))
-        if any(t.utcoffset() is None for t in (signal,execution,available)) or not signal<execution<=available:
+        intended_signal = datetime.fromisoformat(intent["signal_at"])
+        session = date.fromisoformat(str(intent["execution_session"]))
+        if (any(t.utcoffset() is None for t in (signal, execution, available, intended_signal))
+                or signal != intended_signal or execution.date() != session
+                or signal.astimezone(execution.tzinfo).date() >= session
+                or not signal < execution <= available):
             raise ValueError("invalid fill chronology")
         if fill.get("session")!=intent.get("execution_session") or not intent.get("execution_session"):
             raise ValueError("execution session mismatch")

@@ -37,5 +37,6 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         orders=rebalance(account,ranked,{k:v["price"] for k,v in fills.items()},session=day,fee=fee)
         for order in orders:
             order["execution_session"]=day
+            order["signal_at"]=sessions[order["instrument_id"]]["signal_at"]
         result=execute_batch(paper,orders,{o["event_id"]:fills[o["instrument_id"]] for o in orders},authorized=True)
         return {"status":"recorded","orders":orders,"results":result}

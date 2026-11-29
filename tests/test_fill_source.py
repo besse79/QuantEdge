@@ -14,3 +14,12 @@ class FillTests(unittest.TestCase):
         cursor.fetchone.return_value=None
         with self.assertRaises(ValueError):
             load_fill(c,intent,provider="test",fx_provider="test",as_of=t)
+
+    def test_rejects_wrong_session_or_same_session_signal_without_query(self):
+        c = MagicMock()
+        intent = dict(instrument_id="a", signal_at="2026-11-26T20:00:00+00:00", session_close="2026-11-27T16:30:00+00:00", execution_session="2026-11-27")
+        cutoff = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
+        for changes in (dict(execution_session="2026-11-26"), dict(signal_at="2026-11-27T09:00:00+00:00")):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                load_fill(c, dict(intent, **changes), provider="test", fx_provider="test", as_of=cutoff)
+        c.cursor.assert_not_called()
