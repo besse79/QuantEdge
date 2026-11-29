@@ -15,7 +15,7 @@ class CycleIntegration(unittest.TestCase):
             initialize(paper)
             before=snapshot(paper)
             for day,positive in [("2026-01-05",True),("2026-01-06",False)]:
-                report={"ranked":[dict(instrument_id=key,provider="yahoo",currency="EUR",momentum=1 if positive else -1,close=10,research_candidate=positive)],"rejected":[]}
+                report={"source":"MKD_QUALIFIED_HISTORY","ranked":[dict(instrument_id=key,provider="yahoo",currency="EUR",momentum=1 if positive else -1,close=10,research_candidate=positive)],"rejected":[]}
                 sessions={key:{"execution_session":day,"signal_at":"2026-01-02T18:00:00+00:00"}}
                 fill=dict(instrument_id=key,currency="EUR",quality_status="valid",price=10,fee=0,session=day,signal_at="2026-01-02T18:00:00+00:00",executed_at=day+"T16:00:00+00:00",available_at=day+"T18:00:00+00:00")
                 with patch("quantedge.paper_cycle.load_fill",return_value=fill):

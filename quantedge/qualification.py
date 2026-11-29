@@ -5,6 +5,8 @@ from uuid import UUID
 def qualify(report, expected_ids, *, universe_verified=False):
     if universe_verified is not True:
         raise ValueError("unverified market membership")
+    if report.get("source") != "MKD_QUALIFIED_HISTORY":
+        raise ValueError("qualified history report required")
     expected={str(UUID(str(i))) for i in expected_ids}
     if not expected:
         raise ValueError("empty universe")

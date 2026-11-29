@@ -35,6 +35,7 @@ def scan(connection, candidates, *, start, end, as_of):
                                  currency=candidate.currency, reason=str(exc)))
     ranked.sort(key=lambda r:(-r["momentum"],r["instrument_id"],r["provider"],r["currency"]))
     return {"ranked":ranked,"rejected":rejected,"unique_candidates":len(seen),
+            "source":"MKD_QUALIFIED_HISTORY",
             "paper_eligible":False}
 
 def scan_observed(candidates, *, start, end, as_of):

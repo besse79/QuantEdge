@@ -30,6 +30,6 @@ class ResearchTests(unittest.TestCase):
         a = BacktestResult((), (Snapshot(date(2026,1,1), 110, 0, 110),))
         b = BacktestResult((), (Snapshot(date(2026,1,1), 105, 0, 105),))
         with patch("quantedge.research.run_mkd_backtest", side_effect=[a,b]) as run:
-            _, report = run_momentum(None, initial_cash=100)
+            _, report = run_momentum(None, initial_cash=100, currency="EUR")
         self.assertAlmostEqual(report["excess_return"], .05)
         self.assertTrue(run.call_args.kwargs["signal"]((), None))

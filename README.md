@@ -20,3 +20,5 @@ python -m unittest discover -s tests
 ```
 
 Only qualified MKD revisions available at each cutoff are eligible. Missing execution sessions abort. Historical signals are simulated at the next recorded open. The strategy needs 253 observations and uses positive 12-1 momentum. The report is research-only, with no broker integration. Real PostgreSQL acceptance, calendar completeness, and provenance coverage must be verified before operational use.
+
+The recorded opening price is taken from the revision available at that session's cutoff, so it is a retrospective execution-price assumption; later corrections to the open can affect the simulated fill. It is not evidence that the price was observable at the opening time. The PAPER qualification path accepts reports from the qualified-history scanner only, and rejects mixed or unspecified research sources even when universe membership is verified. This source label is an internal workflow guard, not independent certification: callers must use trusted scanner output and independently verify membership and data provenance.
