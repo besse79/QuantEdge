@@ -59,3 +59,15 @@ def scan_observed(candidates, *, start, end, as_of):
             rejected.append(dict(instrument_id=candidate.instrument_id,reason=str(exc)))
     ranked.sort(key=lambda r:(-r["momentum"],r["instrument_id"]))
     return dict(ranked=ranked,rejected=rejected,source="MKD_MIXED_RESEARCH",paper_eligible=False)
+
+def merge_qualified_reports(reports):
+    """Combine scanner results without promoting research-only sources."""
+    combined = {"source": "MKD_QUALIFIED_HISTORY", "ranked": [], "rejected": []}
+    for report in reports:
+        if report.get("source") != "MKD_QUALIFIED_HISTORY":
+            raise ValueError("qualified history report required")
+        combined["ranked"].extend(report["ranked"])
+        combined["rejected"].extend(report["rejected"])
+    combined["ranked"].sort(key=lambda row: (-row["momentum"], row["instrument_id"],
+                                           row["provider"], row["currency"]))
+    return combined

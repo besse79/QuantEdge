@@ -7,7 +7,7 @@ from pathlib import Path
 import psycopg
 from .calendar import exchange_sessions
 from .universe import verify_membership
-from .scanner import Candidate, scan
+from .scanner import Candidate, scan, merge_qualified_reports
 from .paper_cycle import run_cycle
 
 def main():
@@ -30,7 +30,7 @@ def main():
         mkd.read_only=True
         mkd.isolation_level=psycopg.IsolationLevel.REPEATABLE_READ
         expected=verify_membership(mkd,manifest,day=day,provider=provider)
-        reports={"ranked":[],"rejected":[]}
+        reports=[]
         sessions={}
         for mic in sorted({m["mic"] for members in manifest["markets"].values() for m in members if m["currency"] in ("EUR","USD")}):
             signal=exchange_sessions(mic,day,day)[0]
@@ -43,11 +43,11 @@ def main():
                 AND valid_from<=%s AND (valid_to IS NULL OR valid_to>%s)""",(provider,mic,day,day))
                 candidates=[Candidate(str(i),provider,currency) for i,currency in c.fetchall() if str(i) in expected]
             report=scan(mkd,candidates,start=day-timedelta(days=550),end=day,as_of=signal.cutoff)
-            for key in reports: reports[key].extend(report[key])
+            reports.append(report)
             for candidate in candidates:
                 if candidate.instrument_id in sessions: raise ValueError("ambiguous listing")
                 sessions[candidate.instrument_id]=dict(signal_at=signal.cutoff.isoformat(),session_close=(next_session.cutoff-timedelta(minutes=120)).isoformat(),execution_session=args.execution_day.isoformat())
-        result=run_cycle(mkd,paper,reports,expected,sessions,as_of=now,fx_provider=provider,universe_verified=True,authorized=True)
+        result=run_cycle(mkd,paper,merge_qualified_reports(reports),expected,sessions,as_of=now,fx_provider=provider,universe_verified=True,authorized=True)
         print(json.dumps(result,default=str,allow_nan=False))
 
 if __name__=="__main__":

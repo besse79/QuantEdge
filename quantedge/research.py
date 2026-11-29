@@ -30,6 +30,8 @@ def performance(result, initial_cash):
 def run_momentum(connection, **kwargs):
     if kwargs.get('currency') not in ('EUR', 'USD'):
         raise ValueError('only EUR and USD are supported')
+    if "sessions" in kwargs:
+        kwargs["sessions"] = tuple(kwargs["sessions"])
     result = run_mkd_backtest(connection, signal=momentum_signal, **kwargs)
     cash = kwargs.get("initial_cash", 500.0)
     metrics = performance(result, cash)
