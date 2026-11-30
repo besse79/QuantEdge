@@ -22,7 +22,7 @@ class OpeningEvidence:
 def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                      history_start, sessions, signal, initial_cash=500.0,
                      fee_per_order=0.0, calendar_name=None, opening_evidence=None,
-                     sizing="execution_open"):
+                     sizing="signal_close"):
     """Use explicit exchange-local session timestamps and a historical signal callback.
 
     The callback receives only the immutable history visible at that session's
@@ -39,7 +39,7 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
 def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                       history_start, sessions, signals, initial_cash=500.0,
                       fee_per_order=0.0, calendar_name=None, opening_evidence=None,
-                      sizing="execution_open"):
+                      sizing="signal_close"):
     """Simulate strategies against the same immutable per-session history snapshots."""
     signals = tuple(signals)
     if sizing not in ("execution_open", "signal_close"):

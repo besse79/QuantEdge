@@ -14,7 +14,23 @@ class MKDBacktestTests(unittest.TestCase):
         self.sessions = [session(16), session(17)]
         self.args = dict(instrument_id="test", provider="test", currency="EUR",
                          history_start=date(2026,11,1), sessions=self.sessions,
-                         initial_cash=100)
+                         initial_cash=100, sizing="execution_open")
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_default_sizing_is_fixed_at_signal_cutoff_for_both_entry_points(self, load):
+        first, second = self.sessions
+        first_bar, second_bar = Bar(first.day, 10, 10), Bar(second.day, 12, 12)
+        args = dict(self.args)
+        args.pop("sizing")
+        for multiple in (False, True):
+            with self.subTest(multiple=multiple):
+                load.side_effect = [(first_bar,), (first_bar, second_bar)]
+                if multiple:
+                    result, = run_mkd_backtests(None, signals=(lambda *_: True,), **args)
+                else:
+                    result = run_mkd_backtest(None, signal=lambda *_: True, **args)
+                self.assertEqual(result.trades, ())
+                self.assertEqual(result.snapshots[-1].cash, 100)
 
     @patch("quantedge.mkd_backtest.load_history")
     def test_opening_evidence_controls_fills_without_changing_signal_history(self, load):
@@ -229,7 +245,7 @@ class PointInTimeIntegrationTests(unittest.TestCase):
             InMemoryHistoryConnection(rows),
             instrument_id='00000000-0000-0000-0000-000000000001',
             provider='fixture', currency='EUR', history_start=sessions[0].day,
-            sessions=sessions, initial_cash=100,
+            sessions=sessions, initial_cash=100, sizing="execution_open",
             signal=lambda history, day: observed.append(tuple(b.close for b in history)) or True)
         self.assertEqual(observed, [(11,), (99, 21), (99, 51, 31)])
         self.assertEqual((result.trades[0].day, result.trades[0].price), (sessions[1].day, 20))

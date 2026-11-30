@@ -47,7 +47,7 @@ def backtest(
     *,
     initial_cash: float = 500.0,
     fee_per_order: float = 0.0,
-    sizing: str = "execution_open",
+    sizing: str = "signal_close",
 ) -> BacktestResult:
     """Run one-instrument all-in PAPER simulation with next-open execution.
 
