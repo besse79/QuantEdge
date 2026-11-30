@@ -54,6 +54,7 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
             raise ValueError("invalid session chronology")
         previous = session
     bars, targets = [], [{} for _ in signals]
+    previous_day = None
     for session in sessions:
         history = load_history(connection, instrument_id=instrument_id,
                                provider=provider, currency=currency,
@@ -61,6 +62,11 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                                as_of=session.cutoff, end_session_close=session.closes_at)
         if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
+        # Detect omitted sessions present in the history visible at this cutoff.
+        if previous_day is not None and any(
+                previous_day < bar.day < session.day for bar in history):
+            raise ValueError("execution calendar skips a visible session")
+        previous_day = session.day
         bars.append(history[-1])
         history = tuple(history)
         for signal, strategy_targets in zip(signals, targets):

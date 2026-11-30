@@ -19,7 +19,7 @@ python -m quantedge.research_cli --instrument-id "$INSTRUMENT_ID" --provider "$P
 python -m unittest discover -s tests
 ```
 
-Only qualified MKD revisions available at each cutoff are eligible. Missing execution sessions abort. Historical signals are simulated at the next recorded open. The strategy needs 253 observations and uses positive 12-1 momentum. The report is research-only, with no broker integration. Real PostgreSQL acceptance, calendar completeness, and provenance coverage must be verified before operational use.
+Only qualified MKD revisions available at each cutoff are eligible. Missing execution sessions abort. The backtest also rejects a manifest that skips an intervening session visible in a later snapshot, but cannot detect an omitted session absent from the source; use a complete exchange calendar. Historical signals are simulated at the next recorded open. The strategy needs 253 observations and uses positive 12-1 momentum. The report is research-only, with no broker integration. Real PostgreSQL acceptance, calendar completeness, and provenance coverage must be verified before operational use.
 
 The strategy and benchmark share one history load per session, so each comparison uses the same cutoff snapshots and execution prices. This does not certify the source or replace an immutable point-in-time data archive.
 

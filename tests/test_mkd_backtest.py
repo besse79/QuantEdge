@@ -71,3 +71,91 @@ class MKDBacktestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "chronology"):
             run_mkd_backtest(None, signal=lambda *_: True, **self.args)
         load.assert_not_called()
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_omitted_visible_session_aborts_before_signal(self, load):
+        self.args["sessions"] = [session(16), session(18)]
+        first = Bar(date(2026, 11, 16), 10, 11)
+        omitted = Bar(date(2026, 11, 17), 12, 13)
+        last = Bar(date(2026, 11, 18), 14, 15)
+        load.side_effect = [(first,), (first, omitted, last)]
+        seen = []
+        with self.assertRaisesRegex(ValueError, "skips a visible session"):
+            run_mkd_backtest(None, signal=lambda history, day: seen.append(day) or True, **self.args)
+        self.assertEqual(seen, [first.day])
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_calendar_gap_without_visible_session_is_allowed(self, load):
+        self.args["sessions"] = [session(16), session(18)]
+        first = Bar(date(2026, 11, 16), 10, 11)
+        last = Bar(date(2026, 11, 18), 14, 15)
+        load.side_effect = [(first,), (first, last)]
+        result = run_mkd_backtest(None, signal=lambda *_: True, **self.args)
+        self.assertEqual(result.trades[0].day, last.day)
+
+class InMemoryHistoryCursor:
+    """Minimal read-only history fixture that applies the query's PIT bounds."""
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+    def execute(self, sql, params):
+        _, _, start, end, published_cutoff, available_cutoff = params
+        visible = {}
+        for revision, row in self.rows:
+            day, _, _, _, _, published, available = row
+            if start <= day <= end and published <= published_cutoff and available <= available_cutoff:
+                if day not in visible or revision > visible[day][0]:
+                    visible[day] = (revision, row)
+        self.result = [visible[day][1] for day in sorted(visible)]
+
+    def fetchall(self):
+        return self.result
+
+
+class InMemoryHistoryConnection:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def cursor(self):
+        return InMemoryHistoryCursor(self.rows)
+
+
+class PointInTimeIntegrationTests(unittest.TestCase):
+    def test_revisions_only_affect_later_signal_and_never_reprice_past_trade(self):
+        sessions = [session(16), session(17), session(18)]
+        def row(day, opening, closing, published, quality='valid'):
+            return (day, opening, closing, 'EUR', quality, published, published)
+        rows = [
+            (1, row(sessions[0].day, 10, 11, sessions[0].closes_at)),
+            (2, row(sessions[0].day, 10, 99, sessions[1].closes_at)),
+            (1, row(sessions[1].day, 20, 21, sessions[1].closes_at)),
+            (2, row(sessions[1].day, 50, 51, sessions[2].closes_at)),
+            (1, row(sessions[2].day, 30, 31, sessions[2].closes_at)),
+        ]
+        observed = []
+        result = run_mkd_backtest(
+            InMemoryHistoryConnection(rows),
+            instrument_id='00000000-0000-0000-0000-000000000001',
+            provider='fixture', currency='EUR', history_start=sessions[0].day,
+            sessions=sessions, initial_cash=100,
+            signal=lambda history, day: observed.append(tuple(b.close for b in history)) or True)
+        self.assertEqual(observed, [(11,), (99, 21), (99, 51, 31)])
+        self.assertEqual((result.trades[0].day, result.trades[0].price), (sessions[1].day, 20))
+
+    def test_unverified_revision_cannot_feed_signal(self):
+        s = session(16)
+        row = (s.day, 10, 11, 'EUR', 'staged_unverified', s.closes_at, s.closes_at)
+        observed = []
+        with self.assertRaisesRegex(ValueError, 'unqualified'):
+            run_mkd_backtest(
+                InMemoryHistoryConnection([(1, row)]),
+                instrument_id='00000000-0000-0000-0000-000000000001',
+                provider='fixture', currency='EUR', history_start=s.day,
+                sessions=[s], signal=lambda *args: observed.append(args) or True)
+        self.assertEqual(observed, [])
