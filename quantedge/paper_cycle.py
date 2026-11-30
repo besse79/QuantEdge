@@ -75,6 +75,13 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
             c.execute("INSERT INTO qe_paper_cycle VALUES (%s) ON CONFLICT DO NOTHING RETURNING session_date",(day,))
             if c.fetchone() is None:
                 return {"status":"duplicate","orders":[]}
+            # The account represents the state after all committed cycles.  A
+            # backdated cycle would use future holdings and cash.  The account
+            # row lock serializes this check with every other cycle; raising
+            # also rolls back the marker inserted above.
+            c.execute("SELECT 1 FROM qe_paper_cycle WHERE session_date > %s LIMIT 1", (day,))
+            if c.fetchone() is not None:
+                raise ValueError("PAPER cycles must be applied in chronological order")
         account=snapshot(paper)
         fills={}
         for row in ranked:
