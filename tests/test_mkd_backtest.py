@@ -212,6 +212,22 @@ class PointInTimeIntegrationTests(unittest.TestCase):
                 self.assertEqual(observed, [])
 
     @patch("quantedge.calendar.exchange_sessions")
+    def test_verified_calendar_rejects_missing_warmup_before_signal(self, calendar):
+        first, missing, current = session(16), session(17), session(18)
+        calendar.return_value = [first, missing, current]
+        rows = [(1, (s.day, 10, 11, 'EUR', 'valid', s.closes_at, s.closes_at))
+                for s in (first, current)]
+        seen = []
+        with self.assertRaisesRegex(ValueError, 'incomplete qualified calendar history'):
+            run_mkd_backtest(
+                InMemoryHistoryConnection(rows),
+                instrument_id='00000000-0000-0000-0000-000000000001',
+                provider='fixture', currency='EUR', history_start=first.day,
+                sessions=[current], calendar_name='XNYS',
+                signal=lambda history, day: seen.append(history) or True)
+        self.assertEqual(seen, [])
+
+    @patch("quantedge.calendar.exchange_sessions")
     def test_verified_calendar_accepts_qualified_warmup(self, calendar):
         warmup, current = session(16), session(17)
         calendar.return_value = [warmup, current]

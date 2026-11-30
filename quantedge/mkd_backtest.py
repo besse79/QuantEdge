@@ -77,6 +77,10 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                                session_closes=session_closes)
         if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
+        if session_closes is not None:
+            expected_days = {day for day in session_closes if day <= session.day}
+            if {bar.day for bar in history} != expected_days:
+                raise ValueError("incomplete qualified calendar history")
         # Detect omitted sessions present in the history visible at this cutoff.
         if previous_day is not None and any(
                 previous_day < bar.day < session.day for bar in history):
