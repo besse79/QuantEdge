@@ -57,7 +57,7 @@ def main():
         result, metrics = run_momentum(connection, instrument_id=args.instrument_id,
             provider=args.provider, currency=args.currency, history_start=args.history_start,
             sessions=sessions, initial_cash=args.cash, fee_per_order=args.fee,
-            calendar_name=args.verify_calendar)
+            calendar_name=args.calendar or args.verify_calendar)
     print(json.dumps({"metrics": metrics, "result": asdict(result)},
                      default=lambda value: value.isoformat(), allow_nan=False))
 
