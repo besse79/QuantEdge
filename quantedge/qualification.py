@@ -18,5 +18,7 @@ def qualify(report, expected_ids, *, universe_verified=False):
     for row in ranked:
         if row["currency"] not in ("EUR","USD") or not isfinite(row["momentum"]) or not isfinite(row["close"]) or row["close"]<=0:
             raise ValueError("invalid candidate")
+        if type(row.get("research_candidate")) is not bool or row["research_candidate"] != (row["momentum"] > 0):
+            raise ValueError("candidate signal does not match momentum")
         result.append(dict(row,paper_eligible=True))
     return result

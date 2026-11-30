@@ -13,6 +13,7 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
     ranked=qualify(report,expected_ids,universe_verified=universe_verified)
     if set(sessions)!={r["instrument_id"] for r in ranked}:
         raise ValueError("incomplete execution calendar")
+    signal_snapshot = None
     for row in ranked:
         session = sessions[row["instrument_id"]]
         try:
@@ -27,8 +28,15 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
                     or scan_at != signal_at or scan_day > scan_at.date()
                     or scan_day >= execution_day):
                 raise ValueError("scan and execution chronology mismatch")
+            # Cross-sectional ranks must describe one information set.  Merged
+            # reports can otherwise mix stale signals with later revisions.
+            current_snapshot = (scan_day, scan_at)
+            if signal_snapshot is None:
+                signal_snapshot = current_snapshot
+            elif current_snapshot != signal_snapshot:
+                raise ValueError("mixed signal snapshots")
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("scan and execution chronology mismatch") from exc
+            raise ValueError("scan and execution chronology mismatch or mixed signal snapshots") from exc
     dates={s["execution_session"] for s in sessions.values()}
     if len(dates)!=1:
         raise ValueError("mixed execution sessions")

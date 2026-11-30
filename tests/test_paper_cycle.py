@@ -25,7 +25,7 @@ class CycleTests(unittest.TestCase):
     def test_scan_chronology_must_match_before_any_database_effect(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
+                   close=10, research_candidate=True, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27",
@@ -58,7 +58,7 @@ class CycleTests(unittest.TestCase):
     def test_matching_scan_chronology_reaches_simulation(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
+                   close=10, research_candidate=True, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27",
@@ -76,3 +76,22 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(result["status"], "recorded")
         execute.assert_called_once()
         self.assertEqual(load_fill.call_args.kwargs["expected_currency"], "EUR")
+
+    def test_mixed_signal_snapshots_abort_before_database_access(self):
+        first, second = str(uuid4()), str(uuid4())
+        row = dict(provider="test", currency="EUR", momentum=1, close=10,
+                   research_candidate=True, signal_session="2026-11-26",
+                   signal_close="2026-11-26T17:00:00+00:00",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        for changes in (dict(signal_at="2026-11-26T19:00:00+00:00"),
+                        dict(signal_session="2026-11-25", signal_close="2026-11-25T17:00:00+00:00")):
+            rows = [dict(row, instrument_id=first), dict(row, instrument_id=second, **changes)]
+            sessions = {r["instrument_id"]: dict(execution_session="2026-11-27",
+                        signal_at=r["signal_at"]) for r in rows}
+            mkd, paper = MagicMock(), MagicMock()
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "mixed signal snapshots"):
+                run_cycle(mkd, paper, dict(source="MKD_QUALIFIED_HISTORY", ranked=rows, rejected=[]),
+                          [first, second], sessions, as_of=None, fx_provider="test",
+                          authorized=True, universe_verified=True)
+            mkd.cursor.assert_not_called()
+            paper.transaction.assert_not_called()
