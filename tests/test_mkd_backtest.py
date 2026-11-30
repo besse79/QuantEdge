@@ -85,6 +85,35 @@ class MKDBacktestTests(unittest.TestCase):
         self.assertEqual(seen, [first.day])
 
     @patch("quantedge.mkd_backtest.load_history")
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_calendar_rejects_missing_session_before_history_read(self, calendar, load):
+        self.args["sessions"] = [session(16), session(18)]
+        calendar.return_value = [session(16), session(17), session(18)]
+        with self.assertRaisesRegex(ValueError, "does not match exchange calendar"):
+            run_mkd_backtest(None, signal=lambda *_: True, calendar_name="XNYS", **self.args)
+        load.assert_not_called()
+
+    @patch("quantedge.mkd_backtest.load_history")
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_calendar_rejects_wrong_close_before_history_read(self, calendar, load):
+        wrong = self.sessions[1]
+        calendar.return_value = [self.sessions[0], Session(wrong.day, wrong.opens_at,
+            wrong.cutoff, wrong.closes_at.replace(hour=16))]
+        with self.assertRaisesRegex(ValueError, "does not match exchange calendar"):
+            run_mkd_backtest(None, signal=lambda *_: True, calendar_name="XNYS", **self.args)
+        load.assert_not_called()
+
+    @patch("quantedge.mkd_backtest.load_history")
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_calendar_accepts_complete_manifest_with_custom_cutoffs(self, calendar, load):
+        calendar.return_value = self.sessions
+        first, second = (Bar(s.day, 10, 11) for s in self.sessions)
+        load.side_effect = [(first,), (first, second)]
+        result = run_mkd_backtest(None, signal=lambda *_: True, calendar_name="XNYS", **self.args)
+        calendar.assert_called_once_with("XNYS", first.day, second.day)
+        self.assertEqual(result.trades[0].day, second.day)
+
+    @patch("quantedge.mkd_backtest.load_history")
     def test_calendar_gap_without_visible_session_is_allowed(self, load):
         self.args["sessions"] = [session(16), session(18)]
         first = Bar(date(2026, 11, 16), 10, 11)

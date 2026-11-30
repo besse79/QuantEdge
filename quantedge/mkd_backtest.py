@@ -13,7 +13,7 @@ class Session:
 
 def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                      history_start, sessions, signal, initial_cash=500.0,
-                     fee_per_order=0.0):
+                     fee_per_order=0.0, calendar_name=None):
     """Use explicit exchange-local session timestamps and a historical signal callback.
 
     The callback receives only the immutable history visible at that session's
@@ -23,12 +23,12 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
     return run_mkd_backtests(connection, instrument_id=instrument_id, provider=provider,
                              currency=currency, history_start=history_start,
                              sessions=sessions, signals=(signal,), initial_cash=initial_cash,
-                             fee_per_order=fee_per_order)[0]
+                             fee_per_order=fee_per_order, calendar_name=calendar_name)[0]
 
 
 def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                       history_start, sessions, signals, initial_cash=500.0,
-                      fee_per_order=0.0):
+                      fee_per_order=0.0, calendar_name=None):
     """Simulate strategies against the same immutable per-session history snapshots."""
     signals = tuple(signals)
     if not signals or any(not callable(signal) for signal in signals):
@@ -53,6 +53,17 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                  (previous.day >= session.day or previous.cutoff >= session.opens_at))):
             raise ValueError("invalid session chronology")
         previous = session
+    if calendar_name is not None:
+        if not isinstance(calendar_name, str) or not calendar_name.strip():
+            raise ValueError("invalid exchange calendar")
+        # Import lazily: calendar imports Session from this module.
+        from .calendar import exchange_sessions
+        expected = exchange_sessions(calendar_name, sessions[0].day, sessions[-1].day)
+        if (len(expected) != len(sessions) or any(
+                (actual.day, actual.opens_at, actual.closes_at) !=
+                (official.day, official.opens_at, official.closes_at)
+                for actual, official in zip(sessions, expected))):
+            raise ValueError("session manifest does not match exchange calendar")
     bars, targets = [], [{} for _ in signals]
     previous_day = None
     for session in sessions:
