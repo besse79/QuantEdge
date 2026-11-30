@@ -1,5 +1,5 @@
 """Atomic PAPER cycle for an independently verified, single-session universe."""
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from .qualification import qualify
 from .fill_source import load_fill
 from .reallocation import rebalance
@@ -40,6 +40,9 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
     dates={s["execution_session"] for s in sessions.values()}
     if len(dates)!=1:
         raise ValueError("mixed execution sessions")
+    if (not isinstance(as_of, datetime) or as_of.utcoffset() is None
+            or as_of > datetime.now(timezone.utc)):
+        raise ValueError("invalid PAPER cutoff")
     day=next(iter(dates))
     with paper.transaction():
         with paper.cursor() as c:

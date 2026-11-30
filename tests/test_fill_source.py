@@ -1,9 +1,18 @@
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 from quantedge.fill_source import load_fill
 
 class FillTests(unittest.TestCase):
+    def test_future_cutoff_rejected_before_query(self):
+        c = MagicMock()
+        intent = dict(instrument_id="a", signal_at="2026-11-26T20:00:00+00:00",
+                      session_close="2026-11-27T16:30:00+00:00", execution_session="2026-11-27")
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            load_fill(c, intent, provider="test", fx_provider="test",
+                      as_of=datetime.now(timezone.utc) + timedelta(days=1))
+        c.cursor.assert_not_called()
+
     def test_qualified_close_and_missing(self):
         c=MagicMock()
         cursor=c.cursor.return_value.__enter__.return_value

@@ -1,8 +1,24 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from quantedge.paper_execution import execute_batch
 
 class ExecutionTests(unittest.TestCase):
+    def test_future_evidence_rejected_before_transaction(self):
+        c = MagicMock()
+        now = datetime.now(timezone.utc)
+        execution = now - timedelta(days=1)
+        signal = execution - timedelta(days=1)
+        intent = dict(event_id="a", instrument_id="b", side="BUY", quantity=1,
+                      execution_session=execution.date().isoformat(), signal_at=signal.isoformat())
+        fill = dict(instrument_id="b", quality_status="valid", currency="EUR",
+                    session=intent["execution_session"], signal_at=intent["signal_at"],
+                    executed_at=execution.isoformat(), available_at=(now + timedelta(days=1)).isoformat(),
+                    price=10, fee=0)
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            execute_batch(c, [intent], {"a": fill}, authorized=True)
+        c.transaction.assert_not_called()
+
     def test_execution_gate(self):
         c=MagicMock()
         with self.assertRaises(ValueError):

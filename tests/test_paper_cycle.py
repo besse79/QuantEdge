@@ -1,4 +1,5 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 from quantedge.paper_cycle import run_cycle
@@ -71,11 +72,26 @@ class CycleTests(unittest.TestCase):
              patch("quantedge.paper_cycle.rebalance", return_value=[]), \
              patch("quantedge.paper_cycle.execute_batch", return_value=[]) as execute:
             result = run_cycle(None, paper, report, [key], {key: session},
-                               as_of=None, fx_provider="test", authorized=True,
+                               as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc), fx_provider="test", authorized=True,
                                universe_verified=True)
         self.assertEqual(result["status"], "recorded")
         execute.assert_called_once()
         self.assertEqual(load_fill.call_args.kwargs["expected_currency"], "EUR")
+
+    def test_future_cutoff_rejected_before_any_database_access(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_close="2026-11-26T17:00:00+00:00",
+                   signal_session="2026-11-26", signal_at="2026-11-26T18:00:00+00:00")
+        report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
+        session = dict(execution_session="2026-11-27", signal_at=row["signal_at"])
+        for cutoff in (None, datetime.now(), datetime.now(timezone.utc) + timedelta(days=1)):
+            mkd, paper = MagicMock(), MagicMock()
+            with self.subTest(cutoff=cutoff), self.assertRaisesRegex(ValueError, "cutoff"):
+                run_cycle(mkd, paper, report, [key], {key: session}, as_of=cutoff,
+                          fx_provider="test", authorized=True, universe_verified=True)
+            mkd.cursor.assert_not_called()
+            paper.transaction.assert_not_called()
 
     def test_mixed_signal_snapshots_abort_before_database_access(self):
         first, second = str(uuid4()), str(uuid4())

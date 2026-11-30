@@ -1,7 +1,7 @@
 """Conservative next-session PAPER fills using qualified EOD evidence.
 Execution is modeled at the close, not at an unobserved intraday price.
 """
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from .fx import eur_rate
 
@@ -9,7 +9,9 @@ def load_fill(connection, intent, *, provider, fx_provider, as_of, fee=0, expect
     signal=datetime.fromisoformat(intent["signal_at"])
     close=datetime.fromisoformat(intent["session_close"])
     session = date.fromisoformat(str(intent["execution_session"]))
-    if (any(t.utcoffset() is None for t in (signal,close,as_of))
+    if (not isinstance(as_of, datetime)
+            or any(t.utcoffset() is None for t in (signal,close,as_of))
+            or as_of > datetime.now(timezone.utc)
             or close.date() != session
             or signal.astimezone(close.tzinfo).date() >= session
             or not signal < close <= as_of):

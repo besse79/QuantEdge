@@ -28,3 +28,5 @@ The recorded opening price is taken from the revision available at that session'
 PAPER currency conversion accepts only qualified EUR/USD FX records available by the conversion cutoff; the execution quote currency must match the qualified scanner report. These checks rely on the supplied data and do not certify its source.
 
 A PAPER cycle requires all ranked instruments to share the same signal session and cutoff, including when qualified scanner reports are merged. Each candidate's eligibility flag must agree with the sign of its momentum. These guards prevent a mixed-time ranking or inconsistent candidate flag from reaching the simulated ledger; they do not establish source certification, calendar completeness, or actual execution at the modeled close.
+
+PAPER cycles and fill loading reject future cutoffs, and batch execution rejects fill evidence whose availability is in the future. The close-based fill and position sizing are retrospective simulations: the final close is only available after the close, and cannot establish an executable live price. These time checks do not certify the supplied evidence.
