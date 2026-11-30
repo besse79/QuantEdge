@@ -19,6 +19,19 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
     cutoff. Execution uses the next session's recorded open, retrospectively.
     Missing session data aborts the run; no real orders are placed.
     """
+    return run_mkd_backtests(connection, instrument_id=instrument_id, provider=provider,
+                             currency=currency, history_start=history_start,
+                             sessions=sessions, signals=(signal,), initial_cash=initial_cash,
+                             fee_per_order=fee_per_order)[0]
+
+
+def run_mkd_backtests(connection, *, instrument_id, provider, currency,
+                      history_start, sessions, signals, initial_cash=500.0,
+                      fee_per_order=0.0):
+    """Simulate strategies against the same immutable per-session history snapshots."""
+    signals = tuple(signals)
+    if not signals or any(not callable(signal) for signal in signals):
+        raise ValueError("signal callbacks required")
     if currency not in ('EUR', 'USD'):
         raise ValueError('unsupported currency')
     sessions = tuple(sessions)
@@ -38,7 +51,7 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                  (previous.day >= session.day or previous.cutoff >= session.opens_at))):
             raise ValueError("invalid session chronology")
         previous = session
-    bars, signals = [], {}
+    bars, targets = [], [{} for _ in signals]
     for session in sessions:
         history = load_history(connection, instrument_id=instrument_id,
                                provider=provider, currency=currency,
@@ -47,10 +60,13 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
         if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
         bars.append(history[-1])
-        target = signal(history, session.day)
-        if target is not None:
-            if type(target) is not bool:
-                raise ValueError("signal must be boolean or None")
-            signals[session.day] = target
-    return backtest(bars, signals, initial_cash=initial_cash,
-                    fee_per_order=fee_per_order)
+        history = tuple(history)
+        for signal, strategy_targets in zip(signals, targets):
+            target = signal(history, session.day)
+            if target is not None:
+                if type(target) is not bool:
+                    raise ValueError("signal must be boolean or None")
+                strategy_targets[session.day] = target
+    return tuple(backtest(bars, strategy_targets, initial_cash=initial_cash,
+                          fee_per_order=fee_per_order)
+                 for strategy_targets in targets)

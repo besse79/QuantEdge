@@ -29,19 +29,16 @@ class ResearchTests(unittest.TestCase):
         from quantedge.research import run_momentum
         a = BacktestResult((), (Snapshot(date(2026,1,1), 110, 0, 110),))
         b = BacktestResult((), (Snapshot(date(2026,1,1), 105, 0, 105),))
-        with patch("quantedge.research.run_mkd_backtest", side_effect=[a,b]) as run:
+        with patch("quantedge.research.run_mkd_backtests", return_value=(a, b)) as run:
             _, report = run_momentum(None, initial_cash=100, currency="EUR")
         self.assertAlmostEqual(report["excess_return"], .05)
-        self.assertTrue(run.call_args.kwargs["signal"]((), None))
+        self.assertTrue(run.call_args.kwargs["signals"][1]((), None))
 
     def test_benchmark_reuses_one_shot_sessions(self):
         from unittest.mock import patch
         from quantedge.research import run_momentum
         sessions = (day for day in (1, 2))
-        seen = []
-        def run(_connection, **kwargs):
-            seen.append(tuple(kwargs["sessions"]))
-            return BacktestResult((), ())
-        with patch("quantedge.research.run_mkd_backtest", side_effect=run):
+        result = BacktestResult((), ())
+        with patch("quantedge.research.run_mkd_backtests", return_value=(result, result)) as run:
             run_momentum(None, currency="EUR", sessions=sessions)
-        self.assertEqual(seen, [(1, 2), (1, 2)])
+        self.assertEqual(run.call_args.kwargs["sessions"], (1, 2))

@@ -2,7 +2,7 @@
 from math import sqrt, isfinite
 from statistics import mean, stdev
 from .factors import Observation, momentum_score
-from .mkd_backtest import run_mkd_backtest
+from .mkd_backtest import run_mkd_backtests
 
 def momentum_signal(history, day):
     if len(history) < 253:
@@ -32,11 +32,11 @@ def run_momentum(connection, **kwargs):
         raise ValueError('only EUR and USD are supported')
     if "sessions" in kwargs:
         kwargs["sessions"] = tuple(kwargs["sessions"])
-    result = run_mkd_backtest(connection, signal=momentum_signal, **kwargs)
+    result, benchmark = run_mkd_backtests(
+        connection, signals=(momentum_signal, lambda *_: True), **kwargs)
     cash = kwargs.get("initial_cash", 500.0)
     metrics = performance(result, cash)
     # Benchmark uses identical qualified session prices and execution rules.
-    benchmark = run_mkd_backtest(connection, signal=lambda *_: True, **kwargs)
     baseline = performance(benchmark, cash)
     metrics["benchmark"] = baseline
     metrics["excess_return"] = metrics["total_return"] - baseline["total_return"]

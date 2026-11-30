@@ -2,7 +2,7 @@ import unittest
 from datetime import date, datetime, timezone
 from unittest.mock import patch
 from quantedge.backtest import Bar
-from quantedge.mkd_backtest import Session, run_mkd_backtest
+from quantedge.mkd_backtest import Session, run_mkd_backtest, run_mkd_backtests
 
 def session(day):
     return Session(date(2026,11,day), datetime(2026,11,day,9,tzinfo=timezone.utc),
@@ -31,6 +31,24 @@ class MKDBacktestTests(unittest.TestCase):
         self.assertEqual([(t.day,t.price,t.quantity) for t in result.trades],
                          [(second.day,20,5)])
         self.assertEqual(result.snapshots[0].equity,100)
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_strategies_share_each_cutoff_and_execution_prices(self, load):
+        first = Bar(self.sessions[0].day, 10, 11)
+        second = Bar(self.sessions[1].day, 20, 21)
+        load.side_effect = [(first,), (first, second)]
+        seen = [[], []]
+        def strategy(index):
+            def decide(history, day):
+                seen[index].append(history)
+                return True
+            return decide
+        a, b = run_mkd_backtests(None, signals=(strategy(0), strategy(1)), **self.args)
+        self.assertEqual(load.call_count, 2)
+        self.assertEqual(seen[0], seen[1])
+        self.assertIs(seen[0][0], seen[1][0])
+        self.assertEqual(a, b)
+        self.assertEqual(a.trades[0].price, 20)
 
     @patch("quantedge.mkd_backtest.load_history")
     def test_missing_session_aborts(self, load):
