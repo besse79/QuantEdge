@@ -47,7 +47,7 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         fills={}
         for row in ranked:
             key=row["instrument_id"]
-            fills[key]=load_fill(mkd,dict(sessions[key],instrument_id=key),provider=row["provider"],fx_provider=fx_provider,as_of=as_of,fee=fee)
+            fills[key]=load_fill(mkd,dict(sessions[key],instrument_id=key),provider=row["provider"],fx_provider=fx_provider,as_of=as_of,fee=fee,expected_currency=row["currency"])
         orders=rebalance(account,ranked,{k:v["price"] for k,v in fills.items()},session=day,fee=fee)
         for order in orders:
             order["execution_session"]=day

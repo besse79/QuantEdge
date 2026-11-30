@@ -23,3 +23,15 @@ class FillTests(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(ValueError):
                 load_fill(c, dict(intent, **changes), provider="test", fx_provider="test", as_of=cutoff)
         c.cursor.assert_not_called()
+
+    def test_currency_mismatch_is_rejected_before_fx(self):
+        c = MagicMock()
+        cursor = c.cursor.return_value.__enter__.return_value
+        cutoff = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
+        intent = dict(instrument_id="a", signal_at="2026-11-26T20:00:00+00:00",
+                      session_close="2026-11-27T16:30:00+00:00", execution_session="2026-11-27")
+        cursor.fetchone.return_value = (10, "USD", "valid", cutoff, cutoff)
+        with self.assertRaisesRegex(ValueError, "currency mismatch"):
+            load_fill(c, intent, provider="test", fx_provider="test", as_of=cutoff,
+                      expected_currency="EUR")
+        self.assertEqual(cursor.execute.call_count, 1)

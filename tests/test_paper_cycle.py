@@ -60,7 +60,7 @@ class CycleTests(unittest.TestCase):
         cursor = paper.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [("quantedge_paper",), (500,), ("2026-11-27",)]
         with patch("quantedge.paper_cycle.snapshot", return_value={}), \
-             patch("quantedge.paper_cycle.load_fill", return_value={"price": 10}), \
+             patch("quantedge.paper_cycle.load_fill", return_value={"price": 10}) as load_fill, \
              patch("quantedge.paper_cycle.rebalance", return_value=[]), \
              patch("quantedge.paper_cycle.execute_batch", return_value=[]) as execute:
             result = run_cycle(None, paper, report, [key], {key: session},
@@ -68,3 +68,4 @@ class CycleTests(unittest.TestCase):
                                universe_verified=True)
         self.assertEqual(result["status"], "recorded")
         execute.assert_called_once()
+        self.assertEqual(load_fill.call_args.kwargs["expected_currency"], "EUR")

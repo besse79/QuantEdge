@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_EVEN
 from .fx import eur_rate
 
-def load_fill(connection, intent, *, provider, fx_provider, as_of, fee=0):
+def load_fill(connection, intent, *, provider, fx_provider, as_of, fee=0, expected_currency=None):
     signal=datetime.fromisoformat(intent["signal_at"])
     close=datetime.fromisoformat(intent["session_close"])
     session = date.fromisoformat(str(intent["execution_session"]))
@@ -25,6 +25,8 @@ def load_fill(connection, intent, *, provider, fx_provider, as_of, fee=0):
     if row is None or row[2]!="valid":
         raise ValueError("qualified execution quote unavailable")
     price,currency,_,published,available=row
+    if currency not in ("EUR", "USD") or (expected_currency is not None and currency != expected_currency):
+        raise ValueError("execution quote currency mismatch")
     if not close<=published<=available<=as_of:
         raise ValueError("invalid quote provenance")
     rate=eur_rate(connection,currency,day=close.date(),as_of=close,provider=fx_provider)

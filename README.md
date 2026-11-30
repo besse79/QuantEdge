@@ -24,3 +24,5 @@ Only qualified MKD revisions available at each cutoff are eligible. Missing exec
 The strategy and benchmark share one history load per session, so each comparison uses the same cutoff snapshots and execution prices. This does not certify the source or replace an immutable point-in-time data archive.
 
 The recorded opening price is taken from the revision available at that session's cutoff, so it is a retrospective execution-price assumption; later corrections to the open can affect the simulated fill. It is not evidence that the price was observable at the opening time. The PAPER qualification path accepts reports from the qualified-history scanner only, and rejects mixed or unspecified research sources even when universe membership is verified. This source label is an internal workflow guard, not independent certification: callers must use trusted scanner output and independently verify membership and data provenance.
+
+PAPER currency conversion accepts only qualified EUR/USD FX records available by the conversion cutoff; the execution quote currency must match the qualified scanner report. These checks rely on the supplied data and do not certify its source.
