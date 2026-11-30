@@ -98,6 +98,60 @@ class CycleTests(unittest.TestCase):
         execute.assert_called_once()
         self.assertEqual(load_fill.call_args.kwargs["expected_currency"], "EUR")
 
+    def test_order_quantities_use_signal_prices_and_fx_before_fills(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="USD", momentum=1,
+                   close=10, research_candidate=True, history_calendar="XPAR",
+                   signal_session="2026-11-26", signal_close="2026-11-26T16:30:00+00:00",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        session = dict(calendar="XPAR", execution_session="2026-11-27",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        paper = MagicMock()
+        paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
+            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None]
+        events = []
+        def sizing(account, ranked, prices, **kwargs):
+            events.append(("size", prices[key]))
+            return []
+        def fill(*args, **kwargs):
+            events.append(("fill", 100))
+            return {"price": 100}
+        from decimal import Decimal
+        with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
+             patch("quantedge.paper_cycle.snapshot", return_value={}), \
+             patch("quantedge.paper_cycle.eur_rate", return_value=Decimal("0.9")) as fx, \
+             patch("quantedge.paper_cycle.rebalance", side_effect=sizing), \
+             patch("quantedge.paper_cycle.load_fill", side_effect=fill), \
+             patch("quantedge.paper_cycle.execute_batch", return_value=[]):
+            run_cycle(None, paper, dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[]),
+                      [key], {key: session}, as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                      fx_provider="test", authorized=True, universe_verified=True)
+        self.assertEqual(events, [("size", Decimal("9.0")), ("fill", 100)])
+        self.assertEqual(fx.call_args.kwargs["as_of"], datetime.fromisoformat(row["signal_at"]))
+        self.assertEqual(fx.call_args.kwargs["day"], date(2026, 11, 26))
+
+    def test_unaffordable_fixed_orders_abort_cycle(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, history_calendar="XPAR",
+                   signal_session="2026-11-26", signal_close="2026-11-26T16:30:00+00:00",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        session = dict(calendar="XPAR", execution_session="2026-11-27",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        paper = MagicMock()
+        paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
+            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None]
+        with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
+             patch("quantedge.paper_cycle.snapshot", return_value={"cash": "500", "positions": []}), \
+             patch("quantedge.paper_cycle.load_fill", return_value={"price": "100"}), \
+             patch("quantedge.paper_cycle.execute_batch", side_effect=ValueError("insufficient cash")) as execute:
+            with self.assertRaisesRegex(ValueError, "insufficient cash"):
+                run_cycle(None, paper, dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[]),
+                          [key], {key: session}, as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                          fx_provider="test", authorized=True, universe_verified=True)
+        self.assertEqual(execute.call_args.args[1][0]["quantity"], 10)
+        self.assertIsNotNone(paper.transaction.return_value.__exit__.call_args.args[0])
+
     def test_cutoff_before_any_execution_close_fails_before_transaction(self):
         keys = [str(uuid4()), str(uuid4())]
         row = dict(provider="test", currency="EUR", momentum=1, close=10,

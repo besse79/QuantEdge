@@ -1,8 +1,10 @@
 """Atomic PAPER cycle for an independently verified, single-session universe."""
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from .calendar import exchange_sessions
 from .qualification import qualify
 from .fill_source import load_fill
+from .fx import eur_rate
 from .reallocation import rebalance
 from .paper_execution import execute_batch
 from .paper_ledger import snapshot
@@ -89,11 +91,19 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
             if c.fetchone() is not None:
                 raise ValueError("PAPER cycles must be applied in chronological order")
         account=snapshot(paper)
+        # Fix quantities using only prices and FX visible at the signal cutoff.
+        # Execution-day closes are loaded only after all orders are determined.
+        decision_prices = {}
+        for row in ranked:
+            signal_at = datetime.fromisoformat(row["signal_at"])
+            rate = eur_rate(mkd, row["currency"], day=date.fromisoformat(row["signal_session"]),
+                            as_of=signal_at, provider=fx_provider)
+            decision_prices[row["instrument_id"]] = Decimal(str(row["close"])) * rate
+        orders=rebalance(account,ranked,decision_prices,session=day,fee=fee)
         fills={}
         for row in ranked:
             key=row["instrument_id"]
             fills[key]=load_fill(mkd,dict(sessions[key],instrument_id=key),provider=row["provider"],fx_provider=fx_provider,as_of=as_of,fee=fee,expected_currency=row["currency"])
-        orders=rebalance(account,ranked,{k:v["price"] for k,v in fills.items()},session=day,fee=fee)
         for order in orders:
             order["execution_session"]=day
             order["signal_at"]=sessions[order["instrument_id"]]["signal_at"]
