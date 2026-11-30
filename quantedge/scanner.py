@@ -1,6 +1,7 @@
 """Deterministic cross-sectional momentum scanner; no orders or writes."""
 from dataclasses import dataclass
 from math import isfinite
+from datetime import date, datetime
 from .mkd_history import load_history
 from .factors import Observation, momentum_score
 
@@ -10,7 +11,12 @@ class Candidate:
     provider: str
     currency: str
 
-def scan(connection, candidates, *, start, end, as_of):
+def scan(connection, candidates, *, start, end, as_of, session_close):
+    if (type(end) is not date or not isinstance(as_of, datetime)
+            or as_of.utcoffset() is None or not isinstance(session_close, datetime)
+            or session_close.utcoffset() is None or session_close.date() != end
+            or session_close > as_of):
+        raise ValueError("invalid signal session close")
     ranked, rejected = [], []
     seen = set()
     for candidate in candidates:
@@ -21,7 +27,8 @@ def scan(connection, candidates, *, start, end, as_of):
         try:
             bars = load_history(connection, instrument_id=candidate.instrument_id,
                                 provider=candidate.provider, currency=candidate.currency,
-                                start=start, end=end, as_of=as_of)
+                                start=start, end=end, as_of=as_of,
+                                end_session_close=session_close)
             if bars[-1].day != end:
                 raise ValueError("missing latest session")
             score = momentum_score([Observation(b.day.isoformat(), b.close) for b in bars], end.isoformat())["momentum_12_1"]
@@ -30,6 +37,7 @@ def scan(connection, candidates, *, start, end, as_of):
             ranked.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
                                currency=candidate.currency, momentum=score, close=bars[-1].close,
                                signal_session=end.isoformat(), signal_at=as_of.isoformat(),
+                               signal_close=session_close.isoformat(),
                                research_candidate=score>0, paper_eligible=False))
         except ValueError as exc:
             rejected.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,

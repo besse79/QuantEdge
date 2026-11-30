@@ -42,11 +42,11 @@ def main():
                 WHERE provider=%s AND mic=%s AND currency IN ('EUR','USD')
                 AND valid_from<=%s AND (valid_to IS NULL OR valid_to>%s)""",(provider,mic,day,day))
                 candidates=[Candidate(str(i),provider,currency) for i,currency in c.fetchall() if str(i) in expected]
-            report=scan(mkd,candidates,start=day-timedelta(days=550),end=day,as_of=signal.cutoff)
+            report=scan(mkd,candidates,start=day-timedelta(days=550),end=day,as_of=signal.cutoff,session_close=signal.closes_at)
             reports.append(report)
             for candidate in candidates:
                 if candidate.instrument_id in sessions: raise ValueError("ambiguous listing")
-                sessions[candidate.instrument_id]=dict(signal_at=signal.cutoff.isoformat(),session_close=(next_session.cutoff-timedelta(minutes=120)).isoformat(),execution_session=args.execution_day.isoformat())
+                sessions[candidate.instrument_id]=dict(signal_at=signal.cutoff.isoformat(),session_close=next_session.closes_at.isoformat(),execution_session=args.execution_day.isoformat())
         result=run_cycle(mkd,paper,merge_qualified_reports(reports),expected,sessions,as_of=now,fx_provider=provider,universe_verified=True,authorized=True)
         print(json.dumps(result,default=str,allow_nan=False))
 

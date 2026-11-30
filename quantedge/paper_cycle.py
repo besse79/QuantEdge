@@ -18,9 +18,12 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         try:
             scan_day = date.fromisoformat(row["signal_session"])
             scan_at = datetime.fromisoformat(row["signal_at"])
+            scan_close = datetime.fromisoformat(row["signal_close"])
             signal_at = datetime.fromisoformat(session["signal_at"])
             execution_day = date.fromisoformat(str(session["execution_session"]))
             if (scan_at.utcoffset() is None or signal_at.utcoffset() is None
+                    or scan_close.utcoffset() is None or scan_close.date() != scan_day
+                    or scan_close > scan_at
                     or scan_at != signal_at or scan_day > scan_at.date()
                     or scan_day >= execution_day):
                 raise ValueError("scan and execution chronology mismatch")

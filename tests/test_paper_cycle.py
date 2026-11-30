@@ -25,7 +25,7 @@ class CycleTests(unittest.TestCase):
     def test_scan_chronology_must_match_before_any_database_effect(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, signal_session="2026-11-26",
+                   close=10, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27",
@@ -39,6 +39,13 @@ class CycleTests(unittest.TestCase):
                           as_of=None, fx_provider="test", authorized=True, universe_verified=True)
             paper.transaction.assert_not_called()
             mkd.cursor.assert_not_called()
+        for close in ("2026-11-26T19:00:00+00:00", "2026-11-26T17:00:00", "2026-11-25T17:00:00+00:00"):
+            paper = MagicMock()
+            with self.subTest(close=close), self.assertRaisesRegex(ValueError, "chronology"):
+                run_cycle(MagicMock(), paper, dict(report, ranked=[dict(row, signal_close=close)]),
+                          [key], {key: session}, as_of=None, fx_provider="test",
+                          authorized=True, universe_verified=True)
+            paper.transaction.assert_not_called()
         missing = dict(row)
         del missing["signal_at"]
         paper = MagicMock()
@@ -51,7 +58,7 @@ class CycleTests(unittest.TestCase):
     def test_matching_scan_chronology_reaches_simulation(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, signal_session="2026-11-26",
+                   close=10, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27",
