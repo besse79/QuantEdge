@@ -110,7 +110,7 @@ class MKDBacktestTests(unittest.TestCase):
         first, second = (Bar(s.day, 10, 11) for s in self.sessions)
         load.side_effect = [(first,), (first, second)]
         result = run_mkd_backtest(None, signal=lambda *_: True, calendar_name="XNYS", **self.args)
-        calendar.assert_called_once_with("XNYS", first.day, second.day)
+        calendar.assert_called_once_with("XNYS", self.args["history_start"], second.day)
         self.assertEqual(result.trades[0].day, second.day)
 
     @patch("quantedge.mkd_backtest.load_history")
@@ -188,3 +188,40 @@ class PointInTimeIntegrationTests(unittest.TestCase):
                 provider='fixture', currency='EUR', history_start=s.day,
                 sessions=[s], signal=lambda *args: observed.append(args) or True)
         self.assertEqual(observed, [])
+
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_verified_calendar_rejects_preclose_warmup_and_non_session_bars(self, calendar):
+        warmup, current = session(16), session(17)
+        calendar.return_value = [warmup, current]
+        current_row = (current.day, 20, 21, 'EUR', 'valid', current.closes_at, current.closes_at)
+        early = warmup.opens_at
+        bad_rows = [
+            (warmup.day, 10, 11, 'EUR', 'valid', early, early),
+            (date(2026, 11, 15), 10, 11, 'EUR', 'valid', warmup.closes_at, warmup.closes_at),
+        ]
+        for bad in bad_rows:
+            with self.subTest(day=bad[0]):
+                observed = []
+                with self.assertRaisesRegex(ValueError, 'unqualified'):
+                    run_mkd_backtest(
+                        InMemoryHistoryConnection([(1, bad), (1, current_row)]),
+                        instrument_id='00000000-0000-0000-0000-000000000001',
+                        provider='fixture', currency='EUR', history_start=bad[0],
+                        sessions=[current], calendar_name='XNYS',
+                        signal=lambda *args: observed.append(args) or True)
+                self.assertEqual(observed, [])
+
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_verified_calendar_accepts_qualified_warmup(self, calendar):
+        warmup, current = session(16), session(17)
+        calendar.return_value = [warmup, current]
+        rows = [(1, (s.day, 10, 11, 'EUR', 'valid', s.closes_at, s.closes_at))
+                for s in (warmup, current)]
+        seen = []
+        run_mkd_backtest(
+            InMemoryHistoryConnection(rows),
+            instrument_id='00000000-0000-0000-0000-000000000001',
+            provider='fixture', currency='EUR', history_start=warmup.day,
+            sessions=[current], calendar_name='XNYS',
+            signal=lambda history, day: seen.append(history) or None)
+        self.assertEqual(len(seen[0]), 2)

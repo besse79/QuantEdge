@@ -53,12 +53,15 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                  (previous.day >= session.day or previous.cutoff >= session.opens_at))):
             raise ValueError("invalid session chronology")
         previous = session
+    session_closes = None
     if calendar_name is not None:
         if not isinstance(calendar_name, str) or not calendar_name.strip():
             raise ValueError("invalid exchange calendar")
         # Import lazily: calendar imports Session from this module.
         from .calendar import exchange_sessions
-        expected = exchange_sessions(calendar_name, sessions[0].day, sessions[-1].day)
+        calendar = exchange_sessions(calendar_name, history_start, sessions[-1].day)
+        session_closes = {session.day: session.closes_at for session in calendar}
+        expected = [session for session in calendar if session.day >= sessions[0].day]
         if (len(expected) != len(sessions) or any(
                 (actual.day, actual.opens_at, actual.closes_at) !=
                 (official.day, official.opens_at, official.closes_at)
@@ -70,7 +73,8 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
         history = load_history(connection, instrument_id=instrument_id,
                                provider=provider, currency=currency,
                                start=history_start, end=session.day,
-                               as_of=session.cutoff, end_session_close=session.closes_at)
+                               as_of=session.cutoff, end_session_close=session.closes_at,
+                               session_closes=session_closes)
         if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
         # Detect omitted sessions present in the history visible at this cutoff.
