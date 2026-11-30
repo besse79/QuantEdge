@@ -21,10 +21,13 @@ def load_fill(connection, intent, *, provider, fx_provider, as_of, fee=0, expect
             SELECT close,currency,quality_status,published_at,first_available_at
             FROM public.eod_bars WHERE instrument_id=%s AND provider=%s
             AND session_date=%s AND published_at<=%s AND first_available_at<=%s
-            ORDER BY revision DESC LIMIT 1
+            ORDER BY revision DESC NULLS LAST FETCH FIRST 1 ROW WITH TIES
         """,(intent["instrument_id"],provider,intent["execution_session"],as_of,as_of))
-        row=cursor.fetchone()
-    if row is None or row[2]!="valid":
+        rows=cursor.fetchmany(2)
+    if len(rows) != 1:
+        raise ValueError("missing or ambiguous execution quote")
+    row=rows[0]
+    if row[2]!="valid":
         raise ValueError("qualified execution quote unavailable")
     price,currency,_,published,available=row
     if currency not in ("EUR", "USD") or (expected_currency is not None and currency != expected_currency):

@@ -8,14 +8,15 @@ SQL = """
 SELECT session_date, open, close, currency, quality_status,
        published_at, first_available_at
 FROM (
-    SELECT DISTINCT ON (session_date) session_date, open, close, currency,
-           quality_status, published_at, first_available_at
+    SELECT session_date, open, close, currency,
+           quality_status, published_at, first_available_at,
+           rank() OVER (PARTITION BY session_date ORDER BY revision DESC NULLS LAST) AS revision_rank
     FROM public.eod_bars
     WHERE instrument_id = %s AND provider = %s
       AND session_date BETWEEN %s AND %s
       AND published_at <= %s AND first_available_at <= %s
-    ORDER BY session_date, revision DESC
 ) AS history
+WHERE revision_rank = 1
 ORDER BY session_date
 """
 

@@ -17,11 +17,13 @@ def eur_rate(connection, currency, *, day, as_of, provider, max_age_days=4):
             WHERE ((base='EUR' AND quote=%s) OR (base=%s AND quote='EUR'))
               AND provider=%s AND effective_date<=%s
               AND published_at<=%s AND first_available_at<=%s
-            ORDER BY effective_date DESC, base ASC, revision DESC LIMIT 1
+            ORDER BY effective_date DESC, base ASC, revision DESC NULLS LAST
+            FETCH FIRST 1 ROW WITH TIES
         """,(currency,currency,provider,day,as_of,as_of))
-        row=cursor.fetchone()
-    if row is None:
-        raise ValueError("missing qualified FX")
+        rows=cursor.fetchmany(2)
+    if len(rows) != 1:
+        raise ValueError("missing or ambiguous qualified FX")
+    row=rows[0]
     effective,rate,status,base,quote,published,available=row
     try:
         rate=Decimal(str(rate))

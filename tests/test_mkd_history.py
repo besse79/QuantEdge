@@ -20,6 +20,8 @@ class MKDHistoryTests(unittest.TestCase):
         self.assertEqual(load_history(self.connection, **self.args)[0].close, 11)
         sql, params = self.cursor.execute.call_args.args
         self.assertIn("revision DESC", sql)
+        self.assertIn("rank() OVER (PARTITION BY session_date", sql)
+        self.assertIn("WHERE revision_rank = 1", sql)
         self.assertIn("first_available_at <= %s", sql)
         self.assertEqual(params[-2:], (self.cutoff, self.cutoff))
         self.connection.commit.assert_not_called()
