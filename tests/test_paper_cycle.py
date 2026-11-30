@@ -109,6 +109,24 @@ class CycleTests(unittest.TestCase):
             mkd.cursor.assert_not_called()
             paper.transaction.assert_not_called()
 
+    def test_signal_must_be_available_before_next_session_opens(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_session="2026-11-26",
+                   signal_close="2026-11-26T16:30:00+00:00")
+        for signal_at in ("2026-11-27T08:00:00+00:00", "2026-11-27T09:00:00+00:00"):
+            report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[dict(row, signal_at=signal_at)], rejected=[])
+            session = dict(calendar="XPAR", execution_session="2026-11-27",
+                           session_close="2026-11-27T16:30:00+00:00", signal_at=signal_at)
+            mkd, paper = MagicMock(), MagicMock()
+            with self.subTest(signal_at=signal_at), patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()):
+                with self.assertRaisesRegex(ValueError, "calendar"):
+                    run_cycle(mkd, paper, report, [key], {key: session},
+                              as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                              fx_provider="test", authorized=True, universe_verified=True)
+            mkd.cursor.assert_not_called()
+            paper.transaction.assert_not_called()
+
     def test_future_cutoff_rejected_before_any_database_access(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,

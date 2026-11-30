@@ -55,6 +55,7 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
             calendar = exchange_sessions(session["calendar"], signal_day, execution_day)
             if (len(calendar) != 2 or calendar[0].day != signal_day
                     or calendar[1].day != execution_day
+                    or datetime.fromisoformat(row["signal_at"]) >= calendar[1].opens_at
                     or calendar[0].closes_at != datetime.fromisoformat(row["signal_close"])
                     or calendar[1].closes_at != datetime.fromisoformat(session["session_close"])):
                 raise ValueError("calendar session mismatch")
