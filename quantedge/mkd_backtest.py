@@ -1,6 +1,6 @@
 """Session-by-session MKD research backtest, without a shared future cutoff."""
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from .backtest import backtest
 from .mkd_history import load_history
 
@@ -41,6 +41,7 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
     if type(history_start) is not date or history_start > sessions[0].day:
         raise ValueError("invalid history start")
     previous = None
+    now = datetime.now(timezone.utc)
     for session in sessions:
         if (type(session.day) is not date or
                 any(not isinstance(t, datetime) or t.utcoffset() is None
@@ -49,6 +50,7 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                 session.cutoff.date() != session.day or
                 session.closes_at.date() != session.day or
                 not session.opens_at < session.closes_at <= session.cutoff or
+                session.cutoff > now or
                 (previous is not None and
                  (previous.day >= session.day or previous.cutoff >= session.opens_at))):
             raise ValueError("invalid session chronology")

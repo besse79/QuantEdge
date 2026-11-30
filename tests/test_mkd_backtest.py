@@ -1,5 +1,5 @@
 import unittest
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from quantedge.backtest import Bar
 from quantedge.mkd_backtest import Session, run_mkd_backtest, run_mkd_backtests
@@ -63,6 +63,18 @@ class MKDBacktestTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             run_mkd_backtest(None, signal=lambda *_: True, **self.args)
         load.assert_not_called()
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_future_later_session_rejected_before_any_signal_or_query(self, load):
+        future_day = (datetime.now(timezone.utc) + timedelta(days=2)).date()
+        opening = datetime.combine(future_day, datetime.min.time(), tzinfo=timezone.utc)
+        self.args["sessions"] = [self.sessions[0], Session(
+            future_day, opening, opening + timedelta(hours=20), opening + timedelta(hours=17))]
+        seen = []
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            run_mkd_backtest(None, signal=lambda *args: seen.append(args), **self.args)
+        load.assert_not_called()
+        self.assertEqual(seen, [])
 
     @patch("quantedge.mkd_backtest.load_history")
     def test_cutoff_before_close_rejected_before_history_read(self, load):

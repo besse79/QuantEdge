@@ -61,6 +61,10 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
                     or calendar[0].closes_at != datetime.fromisoformat(row["signal_close"])
                     or calendar[1].closes_at != datetime.fromisoformat(session["session_close"])):
                 raise ValueError("calendar session mismatch")
+            # A cycle is an end-of-day simulation, even if it produces no
+            # orders.  Never record a cycle before every market has closed.
+            if calendar[1].closes_at > as_of:
+                raise ValueError("execution session has not closed at PAPER cutoff")
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("invalid next-session exchange calendar") from exc
     day=next(iter(dates))
