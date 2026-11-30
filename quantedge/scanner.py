@@ -11,12 +11,19 @@ class Candidate:
     provider: str
     currency: str
 
-def scan(connection, candidates, *, start, end, as_of, session_close):
+def scan(connection, candidates, *, start, end, as_of, session_close, calendar_name=None):
     if (type(end) is not date or not isinstance(as_of, datetime)
             or as_of.utcoffset() is None or not isinstance(session_close, datetime)
             or session_close.utcoffset() is None or session_close.date() != end
             or session_close > as_of):
         raise ValueError("invalid signal session close")
+    session_closes = None
+    if calendar_name is not None:
+        from .calendar import exchange_sessions
+        calendar = exchange_sessions(calendar_name, start, end)
+        if not calendar or calendar[-1].day != end or calendar[-1].closes_at != session_close:
+            raise ValueError("signal session does not match exchange calendar")
+        session_closes = {session.day: session.closes_at for session in calendar}
     ranked, rejected = [], []
     seen = set()
     for candidate in candidates:
@@ -28,9 +35,11 @@ def scan(connection, candidates, *, start, end, as_of, session_close):
             bars = load_history(connection, instrument_id=candidate.instrument_id,
                                 provider=candidate.provider, currency=candidate.currency,
                                 start=start, end=end, as_of=as_of,
-                                end_session_close=session_close)
+                                end_session_close=session_close, session_closes=session_closes)
             if bars[-1].day != end:
                 raise ValueError("missing latest session")
+            if session_closes is not None and {bar.day for bar in bars} != set(session_closes):
+                raise ValueError("incomplete qualified calendar history")
             score = momentum_score([Observation(b.day.isoformat(), b.close) for b in bars], end.isoformat())["momentum_12_1"]
             if not isfinite(score):
                 raise ValueError("nonfinite score")
@@ -38,6 +47,7 @@ def scan(connection, candidates, *, start, end, as_of, session_close):
                                currency=candidate.currency, momentum=score, close=bars[-1].close,
                                signal_session=end.isoformat(), signal_at=as_of.isoformat(),
                                signal_close=session_close.isoformat(),
+                               history_calendar=calendar_name,
                                research_candidate=score>0, paper_eligible=False))
         except ValueError as exc:
             rejected.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,

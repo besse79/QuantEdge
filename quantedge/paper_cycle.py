@@ -50,6 +50,8 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         try:
             signal_day = date.fromisoformat(row["signal_session"])
             execution_day = date.fromisoformat(str(session["execution_session"]))
+            if not row.get("history_calendar") or row["history_calendar"] != session["calendar"]:
+                raise ValueError("history calendar mismatch")
             if execution_day - signal_day > timedelta(days=14):
                 raise ValueError("calendar interval too long")
             calendar = exchange_sessions(session["calendar"], signal_day, execution_day)

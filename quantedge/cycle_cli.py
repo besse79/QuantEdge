@@ -42,7 +42,7 @@ def main():
                 WHERE provider=%s AND mic=%s AND currency IN ('EUR','USD')
                 AND valid_from<=%s AND (valid_to IS NULL OR valid_to>%s)""",(provider,mic,day,day))
                 candidates=[Candidate(str(i),provider,currency) for i,currency in c.fetchall() if str(i) in expected]
-            report=scan(mkd,candidates,start=day-timedelta(days=550),end=day,as_of=signal.cutoff,session_close=signal.closes_at)
+            report=scan(mkd,candidates,start=day-timedelta(days=550),end=day,as_of=signal.cutoff,session_close=signal.closes_at,calendar_name=mic)
             reports.append(report)
             for candidate in candidates:
                 if candidate.instrument_id in sessions: raise ValueError("ambiguous listing")

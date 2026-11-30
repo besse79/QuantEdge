@@ -6,6 +6,23 @@ from uuid import uuid4
 from quantedge.paper_cycle import run_cycle
 
 class CycleTests(unittest.TestCase):
+    def test_missing_or_mismatched_history_calendar_fails_before_database(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_session="2026-11-26",
+                   signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
+        session = dict(calendar="XPAR", execution_session="2026-11-27",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        for history_calendar in (None, "XNYS"):
+            mkd, paper = MagicMock(), MagicMock()
+            report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[dict(row, history_calendar=history_calendar)], rejected=[])
+            with self.subTest(history_calendar=history_calendar), self.assertRaisesRegex(ValueError, "calendar"):
+                run_cycle(mkd, paper, report, [key], {key: session},
+                          as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                          fx_provider="test", universe_verified=True, authorized=True)
+            mkd.cursor.assert_not_called()
+            paper.transaction.assert_not_called()
+
     def test_disabled_cycle_has_no_database_effect(self):
         mkd,paper=MagicMock(),MagicMock()
         with self.assertRaises(ValueError):
@@ -27,7 +44,7 @@ class CycleTests(unittest.TestCase):
     def test_scan_chronology_must_match_before_any_database_effect(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, research_candidate=True, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
+                   close=10, research_candidate=True, history_calendar="XPAR", signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27",
@@ -44,7 +61,7 @@ class CycleTests(unittest.TestCase):
         for close in ("2026-11-26T19:00:00+00:00", "2026-11-26T17:00:00", "2026-11-25T17:00:00+00:00"):
             paper = MagicMock()
             with self.subTest(close=close), self.assertRaisesRegex(ValueError, "chronology"):
-                run_cycle(MagicMock(), paper, dict(report, ranked=[dict(row, signal_close=close)]),
+                run_cycle(MagicMock(), paper, dict(report, ranked=[dict(row, history_calendar="XPAR", signal_close=close)]),
                           [key], {key: session}, as_of=None, fx_provider="test",
                           authorized=True, universe_verified=True)
             paper.transaction.assert_not_called()
@@ -60,7 +77,7 @@ class CycleTests(unittest.TestCase):
     def test_matching_scan_chronology_reaches_simulation(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, research_candidate=True, signal_close="2026-11-26T16:30:00+00:00", signal_session="2026-11-26",
+                   close=10, research_candidate=True, history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27", calendar="XPAR",
@@ -85,7 +102,7 @@ class CycleTests(unittest.TestCase):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
                    close=10, research_candidate=True, signal_session="2026-11-26",
-                   signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27", calendar="XPAR",
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
@@ -106,7 +123,7 @@ class CycleTests(unittest.TestCase):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
                    close=10, research_candidate=True, signal_session="2026-11-26",
-                   signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
         session = dict(execution_session="2026-11-27", calendar="XPAR",
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
         paper, mkd = MagicMock(), MagicMock()
@@ -133,7 +150,7 @@ class CycleTests(unittest.TestCase):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
                    close=10, research_candidate=True, signal_session="2026-11-26",
-                   signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(calendar="XPAR", execution_session="2026-11-27",
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
@@ -153,7 +170,7 @@ class CycleTests(unittest.TestCase):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
                    close=10, research_candidate=True, signal_session="2026-11-26",
-                   signal_close="2026-11-26T16:30:00+00:00")
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00")
         for signal_at in ("2026-11-27T08:00:00+00:00", "2026-11-27T09:00:00+00:00"):
             report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[dict(row, signal_at=signal_at)], rejected=[])
             session = dict(calendar="XPAR", execution_session="2026-11-27",
@@ -170,7 +187,7 @@ class CycleTests(unittest.TestCase):
     def test_future_cutoff_rejected_before_any_database_access(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, research_candidate=True, signal_close="2026-11-26T17:00:00+00:00",
+                   close=10, research_candidate=True, history_calendar="XPAR", signal_close="2026-11-26T17:00:00+00:00",
                    signal_session="2026-11-26", signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
         session = dict(execution_session="2026-11-27", signal_at=row["signal_at"])
@@ -186,10 +203,10 @@ class CycleTests(unittest.TestCase):
         first, second = str(uuid4()), str(uuid4())
         row = dict(provider="test", currency="EUR", momentum=1, close=10,
                    research_candidate=True, signal_session="2026-11-26",
-                   signal_close="2026-11-26T17:00:00+00:00",
+                   history_calendar="XPAR", signal_close="2026-11-26T17:00:00+00:00",
                    signal_at="2026-11-26T18:00:00+00:00")
         for changes in (dict(signal_at="2026-11-26T19:00:00+00:00"),
-                        dict(signal_session="2026-11-25", signal_close="2026-11-25T17:00:00+00:00")):
+                        dict(signal_session="2026-11-25", history_calendar="XPAR", signal_close="2026-11-25T17:00:00+00:00")):
             rows = [dict(row, instrument_id=first), dict(row, instrument_id=second, **changes)]
             sessions = {r["instrument_id"]: dict(execution_session="2026-11-27",
                         signal_at=r["signal_at"]) for r in rows}

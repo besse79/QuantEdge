@@ -5,6 +5,29 @@ from quantedge.backtest import Bar
 from quantedge.scanner import Candidate, scan
 
 class ScannerTests(unittest.TestCase):
+    @patch("quantedge.scanner.momentum_score", return_value={"momentum_12_1": 0.1})
+    @patch("quantedge.scanner.load_history")
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_calendar_requires_complete_history(self, calendar, load, score):
+        from quantedge.mkd_backtest import Session
+        days = [date(2025, 1, 2), date(2025, 1, 3)]
+        def make_session(day):
+            opening = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+            close = opening + timedelta(hours=17)
+            return Session(day, opening, close, close)
+        calendar.return_value = [make_session(day) for day in days]
+        candidate = Candidate("a", "test", "EUR")
+        kwargs = dict(start=days[0], end=days[1], as_of=calendar.return_value[-1].cutoff,
+                      session_close=calendar.return_value[-1].closes_at, calendar_name="XPAR")
+        load.return_value = (Bar(days[1], 10, 11),)
+        report = scan(None, [candidate], **kwargs)
+        self.assertIn("incomplete", report["rejected"][0]["reason"])
+        score.assert_not_called()
+        load.return_value = tuple(Bar(day, 10, 11) for day in days)
+        report = scan(None, [candidate], **kwargs)
+        self.assertEqual(report["ranked"][0]["history_calendar"], "XPAR")
+        self.assertEqual(set(load.call_args.kwargs["session_closes"]), set(days))
+
     @patch("quantedge.scanner.load_history")
     def test_ranking_deduplication_and_rejections(self, load):
         start=date(2025,1,1)
@@ -34,6 +57,26 @@ class ScannerTests(unittest.TestCase):
         candidate = Candidate("00000000-0000-0000-0000-000000000001", "test", "EUR")
         report = scan(connection, [candidate], start=day, end=day, as_of=cutoff,
                       session_close=close)
+        self.assertEqual(report["ranked"], [])
+        self.assertIn("unqualified", report["rejected"][0]["reason"])
+
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_calendar_rejects_preclose_warmup_with_real_history_adapter(self, calendar):
+        from quantedge.mkd_backtest import Session
+        days = [date(2025, 1, 2), date(2025, 1, 3)]
+        closes = [datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc) + timedelta(hours=17)
+                  for day in days]
+        calendar.return_value = [Session(day, close - timedelta(hours=8), close, close)
+                                 for day, close in zip(days, closes)]
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchall.return_value = [
+            (days[0], 10, 11, "EUR", "valid", closes[0] - timedelta(hours=1), closes[0]),
+            (days[1], 10, 11, "EUR", "valid", closes[1], closes[1]),
+        ]
+        candidate = Candidate("00000000-0000-0000-0000-000000000001", "test", "EUR")
+        report = scan(connection, [candidate], start=days[0], end=days[1],
+                      as_of=closes[1], session_close=closes[1], calendar_name="XPAR")
         self.assertEqual(report["ranked"], [])
         self.assertIn("unqualified", report["rejected"][0]["reason"])
 
