@@ -1,5 +1,6 @@
 """Atomic PAPER cycle for an independently verified, single-session universe."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from .calendar import exchange_sessions
 from .qualification import qualify
 from .fill_source import load_fill
 from .reallocation import rebalance
@@ -43,6 +44,22 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
     if (not isinstance(as_of, datetime) or as_of.utcoffset() is None
             or as_of > datetime.now(timezone.utc)):
         raise ValueError("invalid PAPER cutoff")
+    # Verify the actual exchange calendar before opening a transaction.
+    for row in ranked:
+        session = sessions[row["instrument_id"]]
+        try:
+            signal_day = date.fromisoformat(row["signal_session"])
+            execution_day = date.fromisoformat(str(session["execution_session"]))
+            if execution_day - signal_day > timedelta(days=14):
+                raise ValueError("calendar interval too long")
+            calendar = exchange_sessions(session["calendar"], signal_day, execution_day)
+            if (len(calendar) != 2 or calendar[0].day != signal_day
+                    or calendar[1].day != execution_day
+                    or calendar[0].closes_at != datetime.fromisoformat(row["signal_close"])
+                    or calendar[1].closes_at != datetime.fromisoformat(session["session_close"])):
+                raise ValueError("calendar session mismatch")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("invalid next-session exchange calendar") from exc
     day=next(iter(dates))
     with paper.transaction():
         with paper.cursor() as c:

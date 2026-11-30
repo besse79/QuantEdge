@@ -1,5 +1,6 @@
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from quantedge.mkd_backtest import Session
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 from quantedge.paper_cycle import run_cycle
@@ -59,15 +60,17 @@ class CycleTests(unittest.TestCase):
     def test_matching_scan_chronology_reaches_simulation(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
-                   close=10, research_candidate=True, signal_close="2026-11-26T17:00:00+00:00", signal_session="2026-11-26",
+                   close=10, research_candidate=True, signal_close="2026-11-26T16:30:00+00:00", signal_session="2026-11-26",
                    signal_at="2026-11-26T18:00:00+00:00")
         report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
-        session = dict(execution_session="2026-11-27",
+        session = dict(execution_session="2026-11-27", calendar="XPAR",
+                       session_close="2026-11-27T16:30:00+00:00",
                        signal_at="2026-11-26T19:00:00+01:00")
         paper = MagicMock()
         cursor = paper.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [("quantedge_paper",), (500,), ("2026-11-27",)]
         with patch("quantedge.paper_cycle.snapshot", return_value={}), \
+             patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
              patch("quantedge.paper_cycle.load_fill", return_value={"price": 10}) as load_fill, \
              patch("quantedge.paper_cycle.rebalance", return_value=[]), \
              patch("quantedge.paper_cycle.execute_batch", return_value=[]) as execute:
@@ -77,6 +80,34 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(result["status"], "recorded")
         execute.assert_called_once()
         self.assertEqual(load_fill.call_args.kwargs["expected_currency"], "EUR")
+
+    @staticmethod
+    def calendar():
+        def session(day):
+            opening = datetime.fromisoformat(day + "T08:00:00+00:00")
+            close = datetime.fromisoformat(day + "T16:30:00+00:00")
+            return Session(date.fromisoformat(day), opening, close + timedelta(hours=2), close)
+        return [session("2026-11-26"), session("2026-11-27")]
+
+    def test_calendar_preflight_rejects_skipped_session_and_wrong_closes(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_session="2026-11-26",
+                   signal_close="2026-11-26T16:30:00+00:00", signal_at="2026-11-26T18:00:00+00:00")
+        report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
+        session = dict(calendar="XPAR", execution_session="2026-11-27",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        for changes, calendar in (({}, [self.calendar()[0], self.calendar()[0], self.calendar()[1]]),
+                                  ({"session_close": "2026-11-27T15:30:00+00:00"}, self.calendar()),
+                                  ({"calendar": None}, [])):
+            mkd, paper = MagicMock(), MagicMock()
+            with self.subTest(changes=changes), patch("quantedge.paper_cycle.exchange_sessions", return_value=calendar):
+                with self.assertRaisesRegex(ValueError, "calendar"):
+                    run_cycle(mkd, paper, report, [key], {key: dict(session, **changes)},
+                              as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                              fx_provider="test", authorized=True, universe_verified=True)
+            mkd.cursor.assert_not_called()
+            paper.transaction.assert_not_called()
 
     def test_future_cutoff_rejected_before_any_database_access(self):
         key = str(uuid4())

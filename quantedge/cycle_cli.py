@@ -46,7 +46,7 @@ def main():
             reports.append(report)
             for candidate in candidates:
                 if candidate.instrument_id in sessions: raise ValueError("ambiguous listing")
-                sessions[candidate.instrument_id]=dict(signal_at=signal.cutoff.isoformat(),session_close=next_session.closes_at.isoformat(),execution_session=args.execution_day.isoformat())
+                sessions[candidate.instrument_id]=dict(calendar=mic,signal_at=signal.cutoff.isoformat(),session_close=next_session.closes_at.isoformat(),execution_session=args.execution_day.isoformat())
         result=run_cycle(mkd,paper,merge_qualified_reports(reports),expected,sessions,as_of=now,fx_provider=provider,universe_verified=True,authorized=True)
         print(json.dumps(result,default=str,allow_nan=False))
 
