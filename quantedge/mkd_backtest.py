@@ -21,7 +21,8 @@ class OpeningEvidence:
 
 def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                      history_start, sessions, signal, initial_cash=500.0,
-                     fee_per_order=0.0, calendar_name=None, opening_evidence=None):
+                     fee_per_order=0.0, calendar_name=None, opening_evidence=None,
+                     sizing="execution_open"):
     """Use explicit exchange-local session timestamps and a historical signal callback.
 
     The callback receives only the immutable history visible at that session's
@@ -32,14 +33,17 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                              currency=currency, history_start=history_start,
                              sessions=sessions, signals=(signal,), initial_cash=initial_cash,
                              fee_per_order=fee_per_order, calendar_name=calendar_name,
-                             opening_evidence=opening_evidence)[0]
+                             opening_evidence=opening_evidence, sizing=sizing)[0]
 
 
 def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                       history_start, sessions, signals, initial_cash=500.0,
-                      fee_per_order=0.0, calendar_name=None, opening_evidence=None):
+                      fee_per_order=0.0, calendar_name=None, opening_evidence=None,
+                      sizing="execution_open"):
     """Simulate strategies against the same immutable per-session history snapshots."""
     signals = tuple(signals)
+    if sizing not in ("execution_open", "signal_close"):
+        raise ValueError("invalid sizing mode")
     if not signals or any(not callable(signal) for signal in signals):
         raise ValueError("signal callbacks required")
     if currency not in ('EUR', 'USD'):
@@ -133,5 +137,5 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                     raise ValueError("signal must be boolean or None")
                 strategy_targets[session.day] = target
     return tuple(backtest(bars, strategy_targets, initial_cash=initial_cash,
-                          fee_per_order=fee_per_order)
+                          fee_per_order=fee_per_order, sizing=sizing)
                  for strategy_targets in targets)

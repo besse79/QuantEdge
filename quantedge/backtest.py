@@ -47,12 +47,14 @@ def backtest(
     *,
     initial_cash: float = 500.0,
     fee_per_order: float = 0.0,
+    sizing: str = "execution_open",
 ) -> BacktestResult:
     """Run one-instrument all-in PAPER simulation with next-open execution.
 
     Signals are boolean target exposures, observed only after their day's close.
     Missing signal means retain the current exposure. Fractional shares are not
-    supported. Buy quantity is limited by cash including the transaction fee.
+    supported. With signal_close sizing, quantity is fixed using the signal
+    day's close and an unaffordable order is skipped at the next open.
     """
     if isinstance(initial_cash, bool) or not isfinite(initial_cash) or initial_cash <= 0:
         raise ValueError("initial_cash must be finite and positive")
@@ -68,6 +70,11 @@ def backtest(
             raise ValueError("OHLC prices must be finite and positive")
     if any(type(day) is not date or not isinstance(value, bool) for day, value in signals.items()):
         raise ValueError("signals must map dates to booleans")
+    if sizing not in ("execution_open", "signal_close"):
+        raise ValueError("invalid sizing mode")
+    closes = {bar.day: bar.close for bar in bars}
+    if sizing == "signal_close" and any(day not in closes for day in signals):
+        raise ValueError("signal-close sizing requires a bar for every signal")
     cash, quantity = float(initial_cash), 0
     trades: list[Trade] = []
     snapshots: list[Snapshot] = []
@@ -76,16 +83,18 @@ def backtest(
     for bar in bars:
         # Consume only signals published before this opening, including gaps.
         target = None
+        signal_day = None
         while next_signal is not None and next_signal[0] < bar.day:
-            target = next_signal[1]
+            signal_day, target = next_signal
             next_signal = next(pending, None)
         if target is not None:
             if target and quantity == 0:
-                raw_amount = (cash - fee_per_order) // bar.open
+                sizing_price = closes[signal_day] if sizing == "signal_close" else bar.open
+                raw_amount = (cash - fee_per_order) // sizing_price
                 if not isfinite(raw_amount):
                     raise ValueError("nonfinite position quantity")
                 amount = max(0, int(raw_amount))
-                if amount:
+                if amount and amount * bar.open + fee_per_order <= cash:
                     cost = amount * bar.open + fee_per_order
                     cash -= cost
                     quantity = amount

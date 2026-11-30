@@ -198,6 +198,21 @@ class InMemoryHistoryConnection:
 
 
 class PointInTimeIntegrationTests(unittest.TestCase):
+    def test_signal_close_sizing_uses_original_snapshot_not_later_revision(self):
+        first, second = session(16), session(17)
+        def row(s, opening, closing, published):
+            return (s.day, opening, closing, 'EUR', 'valid', published, published)
+        rows = [(1, row(first, 10, 10, first.closes_at)),
+                (2, row(first, 10, 50, second.closes_at)),
+                (1, row(second, 8, 9, second.closes_at))]
+        result = run_mkd_backtest(
+            InMemoryHistoryConnection(rows),
+            instrument_id='00000000-0000-0000-0000-000000000001',
+            provider='fixture', currency='EUR', history_start=first.day,
+            sessions=[first, second], initial_cash=100, sizing='signal_close',
+            signal=lambda *_: True)
+        self.assertEqual((result.trades[0].quantity, result.trades[0].price), (10, 8))
+
     def test_revisions_only_affect_later_signal_and_never_reprice_past_trade(self):
         sessions = [session(16), session(17), session(18)]
         def row(day, opening, closing, published, quality='valid'):

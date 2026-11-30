@@ -36,6 +36,7 @@ class ResearchCLITests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'stop before output'):
                 main()
         self.assertEqual(run.call_args.kwargs['calendar_name'], 'XPAR')
+        self.assertEqual(run.call_args.kwargs['sizing'], 'signal_close')
 
     def test_manifest_verification_calendar_is_forwarded(self):
         from quantedge.research_cli import main

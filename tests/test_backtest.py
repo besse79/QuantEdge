@@ -16,6 +16,23 @@ class PointInTimeBacktestTests(unittest.TestCase):
         self.assertEqual([(t.day, t.price, t.quantity) for t in result.trades], [(d(17), 20, 5)])
         self.assertEqual(result.snapshots[0].quantity, 0)
 
+    def test_signal_close_sizing_is_fixed_before_open(self):
+        bars = [Bar(d(16), 10, 10), Bar(d(17), 8, 9)]
+        result = backtest(bars, {d(16): True}, initial_cash=100, fee_per_order=1,
+                          sizing="signal_close")
+        self.assertEqual((result.trades[0].quantity, result.trades[0].price), (9, 8))
+        self.assertEqual(result.snapshots[-1].cash, 27)
+
+    def test_signal_close_sizing_skips_gap_up_without_resizing(self):
+        bars = [Bar(d(16), 10, 10), Bar(d(17), 12, 12)]
+        result = backtest(bars, {d(16): True}, initial_cash=100, sizing="signal_close")
+        self.assertEqual(result.trades, ())
+        self.assertEqual(result.snapshots[-1].cash, 100)
+
+    def test_signal_close_sizing_requires_observed_signal_bar(self):
+        with self.assertRaisesRegex(ValueError, "bar for every signal"):
+            backtest(self.bars, {d(15): True}, sizing="signal_close")
+
     def test_signal_in_missing_bar_gap_executes_at_next_open(self):
         bars = [Bar(d(16), 10, 11), Bar(d(19), 20, 21)]
         result = backtest(bars, {d(17): True}, initial_cash=100)
