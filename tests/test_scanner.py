@@ -18,3 +18,6 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(result["unique_candidates"],3)
         self.assertEqual(result["rejected"][0]["instrument_id"],"c")
         self.assertFalse(result["paper_eligible"])
+        self.assertTrue(all(row["signal_session"] == end.isoformat() and
+                            row["signal_at"] == "2026-01-01T00:00:00+00:00"
+                            for row in result["ranked"]))

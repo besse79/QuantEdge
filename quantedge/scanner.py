@@ -29,6 +29,7 @@ def scan(connection, candidates, *, start, end, as_of):
                 raise ValueError("nonfinite score")
             ranked.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
                                currency=candidate.currency, momentum=score, close=bars[-1].close,
+                               signal_session=end.isoformat(), signal_at=as_of.isoformat(),
                                research_candidate=score>0, paper_eligible=False))
         except ValueError as exc:
             rejected.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,

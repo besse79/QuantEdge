@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 from quantedge.paper_cycle import run_cycle
 
@@ -21,3 +21,50 @@ class CycleTests(unittest.TestCase):
                       authorized=True, universe_verified=True)
         paper.transaction.assert_not_called()
         mkd.cursor.assert_not_called()
+
+    def test_scan_chronology_must_match_before_any_database_effect(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, signal_session="2026-11-26",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
+        session = dict(execution_session="2026-11-27",
+                       signal_at="2026-11-26T18:00:00+00:00")
+        for changes in ({"signal_at": "2026-11-26T19:00:00+00:00"},
+                        {"signal_at": "2026-11-26T18:00:00"},
+                        {"execution_session": "2026-11-26"}):
+            mkd, paper = MagicMock(), MagicMock()
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, "chronology"):
+                run_cycle(mkd, paper, report, [key], {key: dict(session, **changes)},
+                          as_of=None, fx_provider="test", authorized=True, universe_verified=True)
+            paper.transaction.assert_not_called()
+            mkd.cursor.assert_not_called()
+        missing = dict(row)
+        del missing["signal_at"]
+        paper = MagicMock()
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            run_cycle(MagicMock(), paper, dict(report, ranked=[missing]), [key],
+                      {key: session}, as_of=None, fx_provider="test",
+                      authorized=True, universe_verified=True)
+        paper.transaction.assert_not_called()
+
+    def test_matching_scan_chronology_reaches_simulation(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, signal_session="2026-11-26",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
+        session = dict(execution_session="2026-11-27",
+                       signal_at="2026-11-26T19:00:00+01:00")
+        paper = MagicMock()
+        cursor = paper.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect = [("quantedge_paper",), (500,), ("2026-11-27",)]
+        with patch("quantedge.paper_cycle.snapshot", return_value={}), \
+             patch("quantedge.paper_cycle.load_fill", return_value={"price": 10}), \
+             patch("quantedge.paper_cycle.rebalance", return_value=[]), \
+             patch("quantedge.paper_cycle.execute_batch", return_value=[]) as execute:
+            result = run_cycle(None, paper, report, [key], {key: session},
+                               as_of=None, fx_provider="test", authorized=True,
+                               universe_verified=True)
+        self.assertEqual(result["status"], "recorded")
+        execute.assert_called_once()
