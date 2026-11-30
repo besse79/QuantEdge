@@ -1,7 +1,8 @@
 """Session-by-session MKD research backtest, without a shared future cutoff."""
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from .backtest import backtest
+from math import isfinite
+from .backtest import Bar, backtest
 from .mkd_history import load_history
 
 @dataclass(frozen=True)
@@ -11,9 +12,16 @@ class Session:
     cutoff: datetime
     closes_at: datetime
 
+@dataclass(frozen=True)
+class OpeningEvidence:
+    """Caller-supplied opening observation; timestamps do not certify its source."""
+    price: float
+    observed_at: datetime
+    available_at: datetime
+
 def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                      history_start, sessions, signal, initial_cash=500.0,
-                     fee_per_order=0.0, calendar_name=None):
+                     fee_per_order=0.0, calendar_name=None, opening_evidence=None):
     """Use explicit exchange-local session timestamps and a historical signal callback.
 
     The callback receives only the immutable history visible at that session's
@@ -23,12 +31,13 @@ def run_mkd_backtest(connection, *, instrument_id, provider, currency,
     return run_mkd_backtests(connection, instrument_id=instrument_id, provider=provider,
                              currency=currency, history_start=history_start,
                              sessions=sessions, signals=(signal,), initial_cash=initial_cash,
-                             fee_per_order=fee_per_order, calendar_name=calendar_name)[0]
+                             fee_per_order=fee_per_order, calendar_name=calendar_name,
+                             opening_evidence=opening_evidence)[0]
 
 
 def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                       history_start, sessions, signals, initial_cash=500.0,
-                      fee_per_order=0.0, calendar_name=None):
+                      fee_per_order=0.0, calendar_name=None, opening_evidence=None):
     """Simulate strategies against the same immutable per-session history snapshots."""
     signals = tuple(signals)
     if not signals or any(not callable(signal) for signal in signals):
@@ -55,6 +64,31 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                  (previous.day >= session.day or previous.cutoff >= session.opens_at))):
             raise ValueError("invalid session chronology")
         previous = session
+    execution_prices = None
+    if opening_evidence is not None:
+        # Validate the complete manifest before querying history or invoking signals.
+        # The first session cannot contain an execution of a signal in this run.
+        if set(opening_evidence) != {s.day for s in sessions[1:]}:
+            raise ValueError("opening evidence must cover every execution session")
+        execution_prices = {}
+        for session in sessions[1:]:
+            evidence = opening_evidence[session.day]
+            if (not isinstance(evidence, OpeningEvidence)
+                    or not isinstance(evidence.observed_at, datetime)
+                    or not isinstance(evidence.available_at, datetime)
+                    or evidence.observed_at.utcoffset() is None
+                    or evidence.available_at.utcoffset() is None
+                    or evidence.observed_at != session.opens_at
+                    or not evidence.observed_at <= evidence.available_at <= session.opens_at
+                    or isinstance(evidence.price, bool)):
+                raise ValueError("invalid opening evidence")
+            try:
+                price = float(evidence.price)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("invalid opening evidence") from exc
+            if not isfinite(price) or price <= 0:
+                raise ValueError("invalid opening evidence")
+            execution_prices[session.day] = price
     session_closes = None
     if calendar_name is not None:
         if not isinstance(calendar_name, str) or not calendar_name.strip():
@@ -88,7 +122,9 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                 previous_day < bar.day < session.day for bar in history):
             raise ValueError("execution calendar skips a visible session")
         previous_day = session.day
-        bars.append(history[-1])
+        bar = history[-1]
+        bars.append(Bar(bar.day, execution_prices[bar.day], bar.close)
+                    if execution_prices is not None and bar.day in execution_prices else bar)
         history = tuple(history)
         for signal, strategy_targets in zip(signals, targets):
             target = signal(history, session.day)

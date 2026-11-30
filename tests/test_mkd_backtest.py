@@ -2,7 +2,7 @@ import unittest
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 from quantedge.backtest import Bar
-from quantedge.mkd_backtest import Session, run_mkd_backtest, run_mkd_backtests
+from quantedge.mkd_backtest import OpeningEvidence, Session, run_mkd_backtest, run_mkd_backtests
 
 def session(day):
     return Session(date(2026,11,day), datetime(2026,11,day,9,tzinfo=timezone.utc),
@@ -15,6 +15,36 @@ class MKDBacktestTests(unittest.TestCase):
         self.args = dict(instrument_id="test", provider="test", currency="EUR",
                          history_start=date(2026,11,1), sessions=self.sessions,
                          initial_cash=100)
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_opening_evidence_controls_fills_without_changing_signal_history(self, load):
+        first, second = Bar(self.sessions[0].day, 10, 11), Bar(self.sessions[1].day, 20, 21)
+        load.side_effect = [(first,), (first, second)]
+        opening = self.sessions[1].opens_at
+        seen = []
+        result = run_mkd_backtest(None, signal=lambda h, d: seen.append(h) or True,
+            opening_evidence={second.day: OpeningEvidence(25, opening, opening)}, **self.args)
+        self.assertEqual((result.trades[0].price, result.trades[0].quantity), (25, 4))
+        self.assertEqual(seen[-1][-1], second)
+        self.assertEqual(result.snapshots[-1].equity, 84)
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_opening_evidence_fails_closed_before_history_or_signals(self, load):
+        s = self.sessions[1]
+        good = OpeningEvidence(20, s.opens_at, s.opens_at)
+        cases = [{}, {s.day: OpeningEvidence(20, s.opens_at, s.opens_at + timedelta(microseconds=1))},
+                 {s.day: OpeningEvidence(20, s.opens_at - timedelta(seconds=1), s.opens_at)},
+                 {s.day: OpeningEvidence(float('nan'), s.opens_at, s.opens_at)},
+                 {s.day: OpeningEvidence(True, s.opens_at, s.opens_at)},
+                 {s.day: OpeningEvidence(20, s.opens_at.replace(tzinfo=None), s.opens_at)},
+                 {s.day: good, self.sessions[0].day: good}]
+        seen = []
+        for evidence in cases:
+            with self.subTest(evidence=evidence), self.assertRaisesRegex(ValueError, "opening evidence"):
+                run_mkd_backtest(None, signal=lambda *args: seen.append(args),
+                                 opening_evidence=evidence, **self.args)
+        load.assert_not_called()
+        self.assertEqual(seen, [])
 
     @patch("quantedge.mkd_backtest.load_history")
     def test_independent_cutoffs_and_next_open(self, load):
