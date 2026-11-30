@@ -6,10 +6,10 @@ Research-only daily momentum backtest using MarketDataHub PostgreSQL.
 
 Install the free PostgreSQL driver psycopg (version 3) in the project environment.
 Set MKD_DSN to a dedicated read-only MKD connection using local configuration.
-Provide an exchange-calendar session manifest (JSON array), for example:
+Provide an exchange-calendar session manifest (JSON array). Each session must include the actual exchange close in `closes_at`; the cutoff must be at or after that close. Existing manifests must add this field. The backtest rejects a session bar published before its close. For example:
 
 ```json
-[{"day":"2026-11-16","opens_at":"2026-11-16T09:00:00+01:00","cutoff":"2026-11-16T19:00:00+01:00"}]
+[{"day":"2026-11-16","opens_at":"2026-11-16T09:00:00+01:00","cutoff":"2026-11-16T19:00:00+01:00","closes_at":"2026-11-16T17:30:00+01:00"}]
 ```
 
 Use actual exchange sessions and explicit timezone-aware timestamps; the example is illustrative, not a complete calendar.

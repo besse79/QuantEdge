@@ -14,7 +14,7 @@ def exchange_sessions(calendar_name, start, end, *, publication_delay_minutes=12
         cutoff = closing + timedelta(minutes=publication_delay_minutes)
         if opening.date() != closing.date() or cutoff.date() != opening.date():
             raise ValueError("overnight sessions unsupported")
-        sessions.append(Session(opening.date(), opening, cutoff))
+        sessions.append(Session(opening.date(), opening, cutoff, closing))
     if not sessions:
         raise ValueError("no exchange sessions")
     return sessions

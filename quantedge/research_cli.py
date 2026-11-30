@@ -15,7 +15,8 @@ def parse_sessions(path):
         raise ValueError("nonempty session manifest required")
     return [Session(date.fromisoformat(r["day"]),
                     datetime.fromisoformat(r["opens_at"]),
-                    datetime.fromisoformat(r["cutoff"])) for r in rows]
+                    datetime.fromisoformat(r["cutoff"]),
+                    datetime.fromisoformat(r["closes_at"])) for r in rows]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

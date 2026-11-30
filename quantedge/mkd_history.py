@@ -19,7 +19,7 @@ FROM (
 ORDER BY session_date
 """
 
-def load_history(connection, *, instrument_id, provider, currency, start, end, as_of):
+def load_history(connection, *, instrument_id, provider, currency, start, end, as_of, end_session_close=None):
     """Load a single instrument/provider/currency as known at a fixed cutoff.
 
     Use a dedicated read-only MKD connection. A fixed cutoff is suitable for
@@ -30,6 +30,10 @@ def load_history(connection, *, instrument_id, provider, currency, start, end, a
         raise ValueError("invalid session range")
     if not isinstance(as_of, datetime) or as_of.utcoffset() is None or end > as_of.date() or as_of > datetime.now(timezone.utc):
         raise ValueError("invalid point-in-time cutoff")
+    if end_session_close is not None and (
+            not isinstance(end_session_close, datetime) or end_session_close.utcoffset() is None
+            or end_session_close.date() != end or end_session_close > as_of):
+        raise ValueError("invalid session close")
     if not isinstance(provider, str) or not provider.strip():
         raise ValueError("provider required")
     if currency not in ("EUR", "USD"):
@@ -45,6 +49,7 @@ def load_history(connection, *, instrument_id, provider, currency, start, end, a
                 not isinstance(published, datetime) or published.utcoffset() is None or
                 not isinstance(available, datetime) or available.utcoffset() is None or
                 not published <= available <= as_of or type(day) is not date or
+                (day == end and end_session_close is not None and published < end_session_close) or
                 not start <= day <= end or day > published.date()):
             raise ValueError("unqualified MKD history")
         if bars and day <= bars[-1].day:

@@ -9,6 +9,7 @@ class Session:
     day: date
     opens_at: datetime
     cutoff: datetime
+    closes_at: datetime
 
 def run_mkd_backtest(connection, *, instrument_id, provider, currency,
                      history_start, sessions, signal, initial_cash=500.0,
@@ -43,10 +44,11 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
     for session in sessions:
         if (type(session.day) is not date or
                 any(not isinstance(t, datetime) or t.utcoffset() is None
-                    for t in (session.opens_at, session.cutoff)) or
+                    for t in (session.opens_at, session.closes_at, session.cutoff)) or
                 session.opens_at.date() != session.day or
                 session.cutoff.date() != session.day or
-                session.opens_at >= session.cutoff or
+                session.closes_at.date() != session.day or
+                not session.opens_at < session.closes_at <= session.cutoff or
                 (previous is not None and
                  (previous.day >= session.day or previous.cutoff >= session.opens_at))):
             raise ValueError("invalid session chronology")
@@ -56,7 +58,7 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
         history = load_history(connection, instrument_id=instrument_id,
                                provider=provider, currency=currency,
                                start=history_start, end=session.day,
-                               as_of=session.cutoff)
+                               as_of=session.cutoff, end_session_close=session.closes_at)
         if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
         bars.append(history[-1])

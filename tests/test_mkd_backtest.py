@@ -6,7 +6,8 @@ from quantedge.mkd_backtest import Session, run_mkd_backtest, run_mkd_backtests
 
 def session(day):
     return Session(date(2026,11,day), datetime(2026,11,day,9,tzinfo=timezone.utc),
-                   datetime(2026,11,day,22,tzinfo=timezone.utc))
+                   datetime(2026,11,day,22,tzinfo=timezone.utc),
+                   datetime(2026,11,day,17,tzinfo=timezone.utc))
 
 class MKDBacktestTests(unittest.TestCase):
     def setUp(self):
@@ -60,5 +61,13 @@ class MKDBacktestTests(unittest.TestCase):
     def test_invalid_chronology_before_query(self, load):
         self.args["sessions"] = list(reversed(self.sessions))
         with self.assertRaises(ValueError):
+            run_mkd_backtest(None, signal=lambda *_: True, **self.args)
+        load.assert_not_called()
+
+    @patch("quantedge.mkd_backtest.load_history")
+    def test_cutoff_before_close_rejected_before_history_read(self, load):
+        s = self.sessions[0]
+        self.args["sessions"] = [Session(s.day, s.opens_at, s.closes_at, s.cutoff)]
+        with self.assertRaisesRegex(ValueError, "chronology"):
             run_mkd_backtest(None, signal=lambda *_: True, **self.args)
         load.assert_not_called()
