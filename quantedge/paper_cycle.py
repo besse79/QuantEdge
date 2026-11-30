@@ -1,6 +1,8 @@
 """Atomic PAPER cycle for an independently verified, single-session universe."""
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import hashlib
+import json
 from .calendar import exchange_sessions
 from .qualification import qualify
 from .fill_source import load_fill
@@ -9,10 +11,31 @@ from .reallocation import rebalance
 from .paper_execution import execute_batch
 from .paper_ledger import snapshot
 
+def _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee):
+    """Bind replay to the complete caller-supplied simulation inputs."""
+    def encode(value):
+        if isinstance(value, (date, datetime)):
+            return value.isoformat()
+        if isinstance(value, Decimal):
+            return str(value)
+        raise TypeError("unsupported cycle input")
+
+    payload = {"report": report, "expected_ids": sorted(str(i) for i in expected_ids),
+               "sessions": sessions, "as_of": as_of, "fx_provider": fx_provider,
+               "fee": fee}
+    try:
+        data = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                          allow_nan=False, default=encode).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        raise ValueError("cycle inputs cannot be fingerprinted") from exc
+    return hashlib.sha256(data).hexdigest()
+
+
 def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
               universe_verified=False, authorized=False, fee=0):
     if authorized is not True:
         raise ValueError("PAPER cycle disabled")
+    expected_ids = tuple(expected_ids)
     ranked=qualify(report,expected_ids,universe_verified=universe_verified)
     if set(sessions)!={r["instrument_id"] for r in ranked}:
         raise ValueError("incomplete execution calendar")
@@ -70,6 +93,7 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("invalid next-session exchange calendar") from exc
     day=next(iter(dates))
+    fingerprint = _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee)
     with paper.transaction():
         with paper.cursor() as c:
             c.execute("SELECT current_database()")
@@ -80,8 +104,13 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
                 raise ValueError("account not initialized")
             c.execute("SELECT pg_advisory_xact_lock(81722026)")
             c.execute("CREATE TABLE IF NOT EXISTS qe_paper_cycle (session_date date PRIMARY KEY)")
-            c.execute("INSERT INTO qe_paper_cycle VALUES (%s) ON CONFLICT DO NOTHING RETURNING session_date",(day,))
+            c.execute("ALTER TABLE qe_paper_cycle ADD COLUMN IF NOT EXISTS input_fingerprint text")
+            c.execute("INSERT INTO qe_paper_cycle (session_date, input_fingerprint) VALUES (%s, %s) ON CONFLICT DO NOTHING RETURNING session_date", (day, fingerprint))
             if c.fetchone() is None:
+                c.execute("SELECT input_fingerprint FROM qe_paper_cycle WHERE session_date=%s", (day,))
+                existing = c.fetchone()
+                if existing is None or existing[0] != fingerprint:
+                    raise ValueError("conflicting or unverifiable PAPER cycle replay")
                 return {"status":"duplicate","orders":[]}
             # The account represents the state after all committed cycles.  A
             # backdated cycle would use future holdings and cash.  The account

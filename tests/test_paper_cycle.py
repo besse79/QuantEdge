@@ -181,8 +181,9 @@ class CycleTests(unittest.TestCase):
         session = dict(calendar="XPAR", execution_session="2026-11-27",
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
         paper = MagicMock()
-        paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [("quantedge_paper",), (500,), None]
-        with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()):
+        paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [("quantedge_paper",), (500,), None, ("fingerprint",)]
+        with patch("quantedge.paper_cycle._cycle_fingerprint", return_value="fingerprint"), \
+             patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()):
             result = run_cycle(MagicMock(), paper,
                                dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[]),
                                [key], {key: session},
@@ -220,8 +221,9 @@ class CycleTests(unittest.TestCase):
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
         paper, mkd = MagicMock(), MagicMock()
         paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
-            ("quantedge_paper",), (500,), None]
-        with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
+            ("quantedge_paper",), (500,), None, ("fingerprint",)]
+        with patch("quantedge.paper_cycle._cycle_fingerprint", return_value="fingerprint"), \
+             patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
              patch("quantedge.paper_cycle.snapshot") as snapshot:
             result = run_cycle(mkd, paper, dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[]),
                                [key], {key: session}, as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
@@ -229,6 +231,41 @@ class CycleTests(unittest.TestCase):
         self.assertEqual(result, {"status": "duplicate", "orders": []})
         snapshot.assert_not_called()
         mkd.cursor.assert_not_called()
+
+    def test_conflicting_and_legacy_replays_fail_closed(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_session="2026-11-26",
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
+        session = dict(execution_session="2026-11-27", calendar="XPAR",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        for existing in (("different",), (None,), None):
+            paper, mkd = MagicMock(), MagicMock()
+            paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
+                ("quantedge_paper",), (500,), None, existing]
+            with self.subTest(existing=existing), \
+                 patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
+                 self.assertRaisesRegex(ValueError, "conflicting or unverifiable"):
+                run_cycle(mkd, paper, report, [key], {key: session},
+                          as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                          fx_provider="test", authorized=True, universe_verified=True)
+            mkd.cursor.assert_not_called()
+            self.assertIsNotNone(paper.transaction.return_value.__exit__.call_args.args[0])
+
+    def test_fingerprint_binds_simulation_inputs(self):
+        from quantedge.paper_cycle import _cycle_fingerprint
+        cutoff = datetime(2026, 11, 27, 20, tzinfo=timezone.utc)
+        args = ({"ranked": [{"close": 10}]}, ["id"], {"id": {"calendar": "XPAR"}}, cutoff, "free", 0)
+        baseline = _cycle_fingerprint(*args)
+        self.assertEqual(baseline, _cycle_fingerprint(*args))
+        for index, value in ((0, {"ranked": [{"close": 11}]}),
+                             (1, ["other"]), (2, {"id": {"calendar": "XNYS"}}),
+                             (3, cutoff + timedelta(seconds=1)), (4, "other"), (5, 1)):
+            changed = list(args)
+            changed[index] = value
+            self.assertNotEqual(baseline, _cycle_fingerprint(*changed))
 
     @staticmethod
     def calendar():
