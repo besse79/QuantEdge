@@ -21,7 +21,7 @@ python -m unittest discover -s tests
 
 Only qualified MKD revisions available at each cutoff are eligible. Missing execution sessions abort. The backtest also rejects a manifest that skips an intervening session visible in a later snapshot, but cannot detect an omitted session absent from the source; use a complete exchange calendar. Historical signals are simulated at the next recorded open. The strategy needs 253 observations and uses positive 12-1 momentum. The report is research-only, with no broker integration. Real PostgreSQL acceptance, calendar completeness, and provenance coverage must be verified before operational use.
 
-History, PAPER execution quotes, and FX conversion reject duplicate rows tied at the latest visible revision for the selected session or FX pair. Older revisions do not break a tie at the latest revision. For FX, the existing selection prefers the newest effective date and then the EUR-base pair before comparing revisions. These checks do not certify the data or establish that revision numbers reflect publication order.
+History, PAPER execution quotes, and FX conversion reject duplicate rows tied at the latest visible revision for the selected session or FX pair. Older revisions do not break a tie at the latest revision. FX selects the newest effective date and the latest visible revision for each direction; if both EUR/USD and USD/EUR are present on that date, conversion fails as ambiguous. These checks do not certify the data or establish that revision numbers reflect publication order.
 
 The strategy and benchmark share one history load per session, so each comparison uses the same cutoff snapshots and execution prices. This does not certify the source or replace an immutable point-in-time data archive.
 

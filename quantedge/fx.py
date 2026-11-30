@@ -13,11 +13,19 @@ def eur_rate(connection, currency, *, day, as_of, provider, max_age_days=4):
     with connection.cursor() as cursor:
         cursor.execute("""
             SELECT effective_date,rate,quality_status,base,quote,published_at,first_available_at
-            FROM public.fx_eod
-            WHERE ((base='EUR' AND quote=%s) OR (base=%s AND quote='EUR'))
-              AND provider=%s AND effective_date<=%s
-              AND published_at<=%s AND first_available_at<=%s
-            ORDER BY effective_date DESC, base ASC, revision DESC NULLS LAST
+            FROM (
+                SELECT effective_date,rate,quality_status,base,quote,published_at,first_available_at,
+                       rank() OVER (
+                           PARTITION BY effective_date, base, quote
+                           ORDER BY revision DESC NULLS LAST
+                       ) AS revision_rank
+                FROM public.fx_eod
+                WHERE ((base='EUR' AND quote=%s) OR (base=%s AND quote='EUR'))
+                  AND provider=%s AND effective_date<=%s
+                  AND published_at<=%s AND first_available_at<=%s
+            ) AS visible_rates
+            WHERE revision_rank=1
+            ORDER BY effective_date DESC
             FETCH FIRST 1 ROW WITH TIES
         """,(currency,currency,provider,day,as_of,as_of))
         rows=cursor.fetchmany(2)
