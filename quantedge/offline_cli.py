@@ -5,7 +5,7 @@ from dataclasses import asdict
 from datetime import date, datetime
 from pathlib import Path
 
-from .offline_backtest import Revision, run_offline_backtests
+from .offline_backtest import Revision, run_offline_backtests, run_offline_backtests_with_audit
 from .mkd_backtest import OpeningEvidence
 from .research import momentum_signal, performance
 from .research_cli import parse_sessions
@@ -46,26 +46,35 @@ def main(argv=None):
     parser.add_argument("--history-start", type=date.fromisoformat, required=True)
     parser.add_argument("--verify-calendar")
     parser.add_argument("--opening-evidence", help="JSON manifest of opening observations")
+    parser.add_argument("--audit-history", action="store_true",
+                        help="include selected revisions at each cutoff (can be large)")
     parser.add_argument("--cash", type=float, default=500.0)
     parser.add_argument("--fee", type=float, default=0.0)
     args = parser.parse_args(argv)
-    result, benchmark = run_offline_backtests(
+    replay = run_offline_backtests_with_audit if args.audit_history else run_offline_backtests
+    output = replay(
         parse_revisions(args.revisions), currency=args.currency,
         history_start=args.history_start, sessions=parse_sessions(args.sessions),
         signals=(momentum_signal, lambda *_: True), initial_cash=args.cash,
         fee_per_order=args.fee, calendar_name=args.verify_calendar,
         opening_evidence=(parse_opening_evidence(args.opening_evidence)
                           if args.opening_evidence else None))
+    if args.audit_history:
+        (result, benchmark), audit = output
+    else:
+        result, benchmark = output
     metrics = performance(result, args.cash)
     metrics["benchmark"] = performance(benchmark, args.cash)
     metrics["excess_return"] = metrics["total_return"] - metrics["benchmark"]["total_return"]
-    print(json.dumps({"source": "OFFLINE_UNCERTIFIED_RESEARCH", "paper_eligible": False,
+    report = {"source": "OFFLINE_UNCERTIFIED_RESEARCH", "paper_eligible": False,
                       "execution_assumption": ("caller_supplied_opening_evidence"
                                                if args.opening_evidence else
                                                "retrospective_session_open"),
                       "metrics": metrics, "result": asdict(result),
-                      "benchmark_result": asdict(benchmark)},
-                     default=lambda value: value.isoformat(), allow_nan=False))
+                      "benchmark_result": asdict(benchmark)}
+    if args.audit_history:
+        report["history_audit"] = [asdict(snapshot) for snapshot in audit]
+    print(json.dumps(report, default=lambda value: value.isoformat(), allow_nan=False))
 
 
 if __name__ == "__main__":

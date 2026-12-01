@@ -37,6 +37,13 @@ class OfflineCLITests(unittest.TestCase):
             self.assertEqual(report["execution_assumption"], "caller_supplied_opening_evidence")
             self.assertFalse(report["paper_eligible"])
             self.assertEqual(report["benchmark_result"]["trades"][0]["price"], 8)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                main(args + ["--audit-history"])
+            audit = json.loads(output.getvalue())["history_audit"]
+            self.assertEqual([entry["day"] for entry in audit], [d.isoformat() for d in days])
+            self.assertEqual(audit[0]["revisions"][0]["revision"], 1)
+            self.assertEqual(audit[1]["revisions"][1]["first_available_at"], stamp(days[1], 17))
             paths[2].write_text(json.dumps([dict(evidence, available_at=stamp(days[1], 10))]))
             with self.assertRaisesRegex(ValueError, "invalid opening evidence"):
                 main(args)
