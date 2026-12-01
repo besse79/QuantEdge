@@ -52,13 +52,15 @@ def main(argv=None):
     parser.add_argument("--fee", type=float, default=0.0)
     args = parser.parse_args(argv)
     replay = run_offline_backtests_with_audit if args.audit_history else run_offline_backtests
+    opening_evidence = (parse_opening_evidence(args.opening_evidence)
+                        if args.opening_evidence else None)
+    sessions = parse_sessions(args.sessions)
     output = replay(
         parse_revisions(args.revisions), currency=args.currency,
-        history_start=args.history_start, sessions=parse_sessions(args.sessions),
+        history_start=args.history_start, sessions=sessions,
         signals=(momentum_signal, lambda *_: True), initial_cash=args.cash,
         fee_per_order=args.fee, calendar_name=args.verify_calendar,
-        opening_evidence=(parse_opening_evidence(args.opening_evidence)
-                          if args.opening_evidence else None))
+        opening_evidence=opening_evidence)
     if args.audit_history:
         (result, benchmark), audit = output
     else:
@@ -74,6 +76,23 @@ def main(argv=None):
                       "benchmark_result": asdict(benchmark)}
     if args.audit_history:
         report["history_audit"] = [asdict(snapshot) for snapshot in audit]
+        # Record the price used for every possible execution, including days on
+        # which neither strategy trades. The historical revision and opening
+        # observation are separate assertions with different availability times.
+        report["execution_audit"] = []
+        for session, snapshot in zip(sessions[1:], audit[1:]):
+            revision = next(row for row in snapshot.revisions if row.day == session.day)
+            evidence = opening_evidence[session.day] if opening_evidence is not None else None
+            report["execution_audit"].append({
+                "day": session.day,
+                "opens_at": session.opens_at,
+                "price": evidence.price if evidence is not None else revision.open,
+                "source": ("caller_supplied_opening_evidence" if evidence is not None
+                           else "retrospective_session_open"),
+                "opening_evidence": asdict(evidence) if evidence is not None else None,
+                "history_revision": asdict(revision),
+                "history_cutoff": snapshot.cutoff,
+            })
     print(json.dumps(report, default=lambda value: value.isoformat(), allow_nan=False))
 
 

@@ -40,10 +40,25 @@ class OfflineCLITests(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 main(args + ["--audit-history"])
-            audit = json.loads(output.getvalue())["history_audit"]
+            audited_report = json.loads(output.getvalue())
+            audit = audited_report["history_audit"]
             self.assertEqual([entry["day"] for entry in audit], [d.isoformat() for d in days])
             self.assertEqual(audit[0]["revisions"][0]["revision"], 1)
             self.assertEqual(audit[1]["revisions"][1]["first_available_at"], stamp(days[1], 17))
+            execution = audited_report["execution_audit"][0]
+            self.assertEqual(execution["price"], 8)
+            self.assertEqual(execution["opening_evidence"]["available_at"], stamp(days[1], 9))
+            self.assertEqual(execution["history_revision"]["open"], 10)
+            self.assertEqual(execution["history_cutoff"], stamp(days[1], 18))
+            self.assertEqual(execution["price"], audited_report["benchmark_result"]["trades"][0]["price"])
+            output = io.StringIO()
+            without_evidence = args[:4] + args[6:]
+            with contextlib.redirect_stdout(output):
+                main(without_evidence + ["--audit-history"])
+            execution = json.loads(output.getvalue())["execution_audit"][0]
+            self.assertEqual(execution["source"], "retrospective_session_open")
+            self.assertEqual(execution["price"], 10)
+            self.assertIsNone(execution["opening_evidence"])
             paths[2].write_text(json.dumps([dict(evidence, available_at=stamp(days[1], 10))]))
             with self.assertRaisesRegex(ValueError, "invalid opening evidence"):
                 main(args)
