@@ -1,6 +1,8 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from datetime import date
 from quantedge.paper_execution import execute_batch
 
 class ExecutionTests(unittest.TestCase):
@@ -29,7 +31,15 @@ class ExecutionTests(unittest.TestCase):
         c=MagicMock()
         intent=dict(event_id="a",instrument_id="b",side="BUY",quantity=2,execution_session="2026-11-27",signal_at="2026-11-26T20:00:00+00:00")
         fill=dict(instrument_id="b",quality_status="valid",currency="EUR",session="2026-11-27",signal_at="2026-11-26T20:00:00+00:00",executed_at="2026-11-27T09:00:00+00:00",available_at="2026-11-27T09:01:00+00:00",price=10,fee=1)
-        execute_batch(c,[intent],{"a":fill},authorized=True)
+        intent.update(calendar="test", signal_session="2026-11-26")
+        calendar = [SimpleNamespace(day=date(2026, 11, 26), closes_at=datetime.fromisoformat("2026-11-26T17:00:00+00:00")),
+                    SimpleNamespace(day=date(2026, 11, 27), opens_at=datetime.fromisoformat("2026-11-27T08:00:00+00:00"), closes_at=datetime.fromisoformat("2026-11-27T09:00:00+00:00"))]
+        with patch("quantedge.paper_execution.exchange_sessions", return_value=calendar):
+            execute_batch(c,[intent],{"a":fill},authorized=True)
+            with self.assertRaisesRegex(ValueError, "calendar"):
+                execute_batch(c,[intent],{"a":dict(fill, executed_at="2026-11-27T08:30:00+00:00")},authorized=True)
+            with self.assertRaisesRegex(ValueError, "calendar"):
+                execute_batch(c,[dict(intent, signal_session="2026-11-25")],{"a":fill},authorized=True)
         record.assert_called_once()
         with self.assertRaises(ValueError):
             execute_batch(c,[intent],{"a":dict(fill,quality_status="legacy_unverified")},authorized=True)

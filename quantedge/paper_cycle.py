@@ -136,5 +136,7 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         for order in orders:
             order["execution_session"]=day
             order["signal_at"]=sessions[order["instrument_id"]]["signal_at"]
+            order["calendar"]=sessions[order["instrument_id"]]["calendar"]
+            order["signal_session"]=next(r["signal_session"] for r in ranked if r["instrument_id"] == order["instrument_id"])
         result=execute_batch(paper,orders,{o["event_id"]:fills[o["instrument_id"]] for o in orders},authorized=True)
         return {"status":"recorded","orders":orders,"results":result}
