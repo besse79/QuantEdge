@@ -20,6 +20,40 @@ def revision(day, number, close, available_day, quality="valid"):
 
 
 class OfflineBacktestTests(unittest.TestCase):
+    def test_overnight_publication_is_visible_before_next_open(self):
+        first, second = session(1), session(2)
+        cutoff = datetime(2020, 1, 2, 8, tzinfo=UTC)
+        first = Session(first.day, first.opens_at, cutoff, first.closes_at)
+        published = datetime(2020, 1, 2, 7, tzinfo=UTC)
+        rows = [Revision(first.day, 1, 10, 10, "EUR", "valid", published, published),
+                revision(2, 1, 10, 2)]
+        seen = []
+        def signal(history, day):
+            seen.append((day, history[-1].close))
+            return day == first.day
+        results, audit = run_offline_backtests_with_audit(
+            rows, currency="EUR", history_start=first.day, sessions=[first, second],
+            signals=[signal])
+        self.assertEqual(seen, [(first.day, 10), (second.day, 10)])
+        self.assertEqual(audit[0].cutoff, cutoff)
+        self.assertEqual(results[0].trades[0].day, second.day)
+
+        late = cutoff + timedelta(microseconds=1)
+        rows[0] = Revision(first.day, 1, 10, 10, "EUR", "valid", late, late)
+        with self.assertRaises(ValueError):
+            run_offline_backtests(rows, currency="EUR", history_start=first.day,
+                                  sessions=[first, second], signals=[signal])
+
+    def test_cutoff_at_next_open_rejected_before_signals(self):
+        first, second = session(1), session(2)
+        first = Session(first.day, first.opens_at, second.opens_at, first.closes_at)
+        seen = []
+        with self.assertRaisesRegex(ValueError, "chronology"):
+            run_offline_backtests([], currency="EUR", history_start=first.day,
+                                  sessions=[first, second],
+                                  signals=[lambda history, day: seen.append(day)])
+        self.assertEqual(seen, [])
+
     def test_audit_records_only_selected_revisions_visible_at_each_cutoff(self):
         rows = [revision(1, 1, 10, 1), revision(1, 2, 20, 3),
                 revision(2, 1, 10, 2), revision(3, 1, 10, 3)]

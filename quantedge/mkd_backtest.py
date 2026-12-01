@@ -60,7 +60,6 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                 any(not isinstance(t, datetime) or t.utcoffset() is None
                     for t in (session.opens_at, session.closes_at, session.cutoff)) or
                 session.opens_at.date() != session.day or
-                session.cutoff.date() != session.day or
                 session.closes_at.date() != session.day or
                 not session.opens_at < session.closes_at <= session.cutoff or
                 session.cutoff > now or
