@@ -12,6 +12,41 @@ from quantedge.qualification import qualify
 
 
 class OfflineCLITests(unittest.TestCase):
+    def test_opening_evidence_controls_fills_and_rejects_late_or_duplicate_data(self):
+        days = [date(2020, 1, 1), date(2020, 1, 2)]
+        def stamp(day, hour):
+            return datetime.combine(day, time(hour), tzinfo=timezone.utc).isoformat()
+        rows = [dict(day=d.isoformat(), revision=1, open=10, close=10,
+                     currency="USD", quality_status="valid", published_at=stamp(d, 17),
+                     first_available_at=stamp(d, 17)) for d in days]
+        sessions = [dict(day=d.isoformat(), opens_at=stamp(d, 9),
+                         closes_at=stamp(d, 17), cutoff=stamp(d, 18)) for d in days]
+        evidence = dict(day=days[1].isoformat(), price=8,
+                        observed_at=stamp(days[1], 9), available_at=stamp(days[1], 9))
+        with tempfile.TemporaryDirectory() as directory:
+            paths = [Path(directory) / name for name in ("revisions.json", "sessions.json", "opening.json")]
+            for path, data in zip(paths, (rows, sessions, [evidence])):
+                path.write_text(json.dumps(data))
+            args = ["--revisions", str(paths[0]), "--sessions", str(paths[1]),
+                    "--opening-evidence", str(paths[2]), "--currency", "USD",
+                    "--history-start", days[0].isoformat()]
+            output = io.StringIO()
+            with patch("socket.socket", side_effect=AssertionError("network access")), contextlib.redirect_stdout(output):
+                main(args)
+            report = json.loads(output.getvalue())
+            self.assertEqual(report["execution_assumption"], "caller_supplied_opening_evidence")
+            self.assertFalse(report["paper_eligible"])
+            self.assertEqual(report["benchmark_result"]["trades"][0]["price"], 8)
+            paths[2].write_text(json.dumps([dict(evidence, available_at=stamp(days[1], 10))]))
+            with self.assertRaisesRegex(ValueError, "invalid opening evidence"):
+                main(args)
+            paths[2].write_text(json.dumps([evidence, evidence]))
+            with self.assertRaisesRegex(ValueError, "duplicate opening evidence"):
+                main(args)
+            paths[2].write_text("[]")
+            with self.assertRaisesRegex(ValueError, "cover every execution session"):
+                main(args)
+
     def test_replay_is_point_in_time_and_research_only(self):
         start = date(2020, 1, 1)
         days = [start + timedelta(days=i) for i in range(255)]
