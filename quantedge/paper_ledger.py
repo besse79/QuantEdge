@@ -91,6 +91,11 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
                 if tuple(existing)!=(instrument_id,side,quantity,price,fee,executed_at):
                     raise ValueError("conflicting event id")
                 return "duplicate"
+            # The account and holdings represent the latest committed state.
+            # The account lock serializes this check with all ledger writers.
+            cursor.execute("SELECT 1 FROM qe_paper_trade WHERE executed_at > %s LIMIT 1", (executed_at,))
+            if cursor.fetchone() is not None:
+                raise ValueError("PAPER trades must be applied in chronological order")
             cursor.execute("SELECT COALESCE(SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END),0) FROM qe_paper_trade WHERE instrument_id=%s",(instrument_id,))
             held=int(cursor.fetchone()[0])
             balance=calculate_cash(row[0],held,side,quantity,price,fee)

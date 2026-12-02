@@ -42,5 +42,8 @@ def execute_batch(connection, intents, fills, *, authorized=False):
         if fill.get("session")!=intent.get("execution_session") or not intent.get("execution_session"):
             raise ValueError("execution session mismatch")
         prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=fill["price"],fee=fill["fee"],executed_at=execution,authorized=True))
+    # Different exchanges may close at different times. Preserve order for
+    # simultaneous fills while applying earlier fills before later ones.
+    prepared.sort(key=lambda trade: trade["executed_at"])
     with connection.transaction():
         return [record_simulated_trade(connection,**trade) for trade in prepared]

@@ -85,7 +85,7 @@ class CycleTests(unittest.TestCase):
                        signal_at="2026-11-26T19:00:00+01:00")
         paper = MagicMock()
         cursor = paper.cursor.return_value.__enter__.return_value
-        cursor.fetchone.side_effect = [("quantedge_paper",), (500,), ("2026-11-27",), None]
+        cursor.fetchone.side_effect = [("quantedge_paper",), (500,), ("2026-11-27",), None, None]
         with patch("quantedge.paper_cycle.snapshot", return_value={}), \
              patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
              patch("quantedge.paper_cycle.load_fill", return_value={"price": 10}) as load_fill, \
@@ -108,7 +108,7 @@ class CycleTests(unittest.TestCase):
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
         paper = MagicMock()
         paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
-            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None]
+            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None, None]
         events = []
         def sizing(account, ranked, prices, **kwargs):
             events.append(("size", prices[key]))
@@ -140,7 +140,7 @@ class CycleTests(unittest.TestCase):
                        session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
         paper = MagicMock()
         paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
-            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None]
+            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None, None]
         with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
              patch("quantedge.paper_cycle.snapshot", return_value={"cash": "500", "positions": []}), \
              patch("quantedge.paper_cycle.load_fill", return_value={"price": "100"}), \
@@ -207,6 +207,27 @@ class CycleTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "chronological order"):
                 run_cycle(mkd, paper, report, [key], {key: session},
                           as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                          fx_provider="test", authorized=True, universe_verified=True)
+        snapshot.assert_not_called()
+        mkd.cursor.assert_not_called()
+        self.assertIsNotNone(paper.transaction.return_value.__exit__.call_args.args[0])
+
+    def test_later_direct_trade_blocks_even_no_order_cycle(self):
+        key = str(uuid4())
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_session="2026-11-26",
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00",
+                   signal_at="2026-11-26T18:00:00+00:00")
+        session = dict(execution_session="2026-11-27", calendar="XPAR",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        paper, mkd = MagicMock(), MagicMock()
+        paper.cursor.return_value.__enter__.return_value.fetchone.side_effect = [
+            ("quantedge_paper",), (500,), (date(2026, 11, 27),), None, (1,)]
+        with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
+             patch("quantedge.paper_cycle.snapshot") as snapshot:
+            with self.assertRaisesRegex(ValueError, "chronological order"):
+                run_cycle(mkd, paper, dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[]),
+                          [key], {key: session}, as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
                           fx_provider="test", authorized=True, universe_verified=True)
         snapshot.assert_not_called()
         mkd.cursor.assert_not_called()
