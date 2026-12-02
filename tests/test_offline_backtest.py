@@ -95,6 +95,25 @@ class OfflineBacktestTests(unittest.TestCase):
             with self.subTest(additional=additional), self.assertRaises(ValueError):
                 self.run_replay(base + additional, [lambda history, day: None])
 
+    def test_late_available_correction_cannot_predate_its_session_close(self):
+        first = session(1)
+        early = first.closes_at - timedelta(seconds=1)
+        available = session(2).cutoff
+        rows = [revision(1, 1, 10, 1), revision(2, 1, 10, 2),
+                revision(3, 1, 10, 3),
+                Revision(first.day, 2, 10, 20, "EUR", "valid", early, available)]
+        seen = []
+        with self.assertRaisesRegex(ValueError, "unqualified MKD history"):
+            self.run_replay(rows, [lambda history, day: seen.append(day)])
+        self.assertEqual(seen, [first.day])
+
+        # A correction published at the close and available later is valid.
+        rows[-1] = Revision(first.day, 2, 10, 20, "EUR", "valid",
+                            first.closes_at, available)
+        seen.clear()
+        self.run_replay(rows, [lambda history, day: seen.append(history[0].close)])
+        self.assertEqual(seen, [10, 20, 20])
+
     def test_future_only_session_and_bad_metadata_rejected(self):
         rows = [revision(1, 1, 10, 2), revision(2, 1, 10, 2), revision(3, 1, 10, 3)]
         with self.assertRaises(ValueError):

@@ -107,13 +107,18 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
                 for actual, official in zip(sessions, expected))):
             raise ValueError("session manifest does not match exchange calendar")
     bars, targets = [], [{} for _ in signals]
+    # Even without an independently verified calendar, the supplied manifest
+    # gives close times for replay sessions. Apply them to every revision,
+    # including corrections that only become available on a later day.
+    known_session_closes = {session.day: session.closes_at for session in sessions}
     previous_day = None
     for session in sessions:
         history = load_history(connection, instrument_id=instrument_id,
                                provider=provider, currency=currency,
                                start=history_start, end=session.day,
                                as_of=session.cutoff, end_session_close=session.closes_at,
-                               session_closes=session_closes)
+                               session_closes=session_closes,
+                               known_session_closes=known_session_closes)
         if not history or history[-1].day != session.day:
             raise ValueError("missing qualified execution session")
         if session_closes is not None:

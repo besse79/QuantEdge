@@ -20,7 +20,7 @@ WHERE revision_rank = 1
 ORDER BY session_date
 """
 
-def load_history(connection, *, instrument_id, provider, currency, start, end, as_of, end_session_close=None, session_closes=None):
+def load_history(connection, *, instrument_id, provider, currency, start, end, as_of, end_session_close=None, session_closes=None, known_session_closes=None):
     """Load a single instrument/provider/currency as known at a fixed cutoff.
 
     Use a dedicated read-only MKD connection. A fixed cutoff is suitable for
@@ -39,8 +39,10 @@ def load_history(connection, *, instrument_id, provider, currency, start, end, a
         raise ValueError("provider required")
     if currency not in ("EUR", "USD"):
         raise ValueError("invalid currency")
-    if session_closes is not None:
-        for day, close in session_closes.items():
+    for closes in (session_closes, known_session_closes):
+        if closes is None:
+            continue
+        for day, close in closes.items():
             if (type(day) is not date or not isinstance(close, datetime)
                     or close.utcoffset() is None or close.date() != day):
                 raise ValueError("invalid exchange session closes")
@@ -57,6 +59,8 @@ def load_history(connection, *, instrument_id, provider, currency, start, end, a
                 not published <= available <= as_of or type(day) is not date or
                 (session_closes is not None and
                  (day not in session_closes or published < session_closes[day])) or
+                (known_session_closes is not None and day in known_session_closes
+                 and published < known_session_closes[day]) or
                 (day == end and end_session_close is not None and published < end_session_close) or
                 not start <= day <= end or day > published.date()):
             raise ValueError("unqualified MKD history")
