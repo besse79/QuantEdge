@@ -20,6 +20,43 @@ def revision(day, number, close, available_day, quality="valid"):
 
 
 class OfflineBacktestTests(unittest.TestCase):
+    def test_execution_decisions_explain_gap_and_later_fill(self):
+        rows = [revision(1, 1, 10, 1), revision(2, 1, 10, 2),
+                revision(3, 1, 10, 3)]
+        rows[1] = Revision(rows[1].day, 1, 12, 10, "EUR", "valid",
+                           rows[1].published_at, rows[1].first_available_at)
+        result, = run_offline_backtests(
+            rows, currency="EUR", history_start=date(2020, 1, 1),
+            sessions=[session(1), session(2), session(3)],
+            signals=[lambda history, day: True], initial_cash=100)
+        first, second = result.execution_decisions
+        self.assertEqual((first.signal_day, first.execution_day, first.outcome,
+                          first.requested_quantity, first.sizing_price, first.execution_price),
+                         (date(2020, 1, 1), date(2020, 1, 2),
+                          "unaffordable_at_open", 10, 10, 12))
+        self.assertEqual((second.outcome, second.requested_quantity), ("filled", 10))
+        self.assertEqual(len(result.trades), 1)
+        self.assertEqual(result.trades[0].day, date(2020, 1, 3))
+
+    def test_execution_decisions_capture_zero_size_exit_and_noop(self):
+        rows = [revision(d, 1, 10, d) for d in range(1, 5)]
+        result, = run_offline_backtests(
+            rows, currency="EUR", history_start=date(2020, 1, 1),
+            sessions=[session(d) for d in range(1, 5)],
+            signals=[lambda history, day: day.day in (1, 2)], initial_cash=5)
+        self.assertEqual([d.outcome for d in result.execution_decisions],
+                         ["insufficient_sizing_cash", "insufficient_sizing_cash", "already_at_target"])
+        self.assertEqual(result.trades, ())
+
+        result, = run_offline_backtests(
+            rows, currency="EUR", history_start=date(2020, 1, 1),
+            sessions=[session(d) for d in range(1, 5)],
+            signals=[lambda history, day: day.day < 3], initial_cash=100)
+        self.assertEqual([d.outcome for d in result.execution_decisions],
+                         ["filled", "already_at_target", "filled"])
+        self.assertEqual(result.execution_decisions[-1].requested_quantity, 10)
+        self.assertEqual([trade.side for trade in result.trades], ["BUY", "SELL"])
+
     def test_overnight_publication_is_visible_before_next_open(self):
         first, second = session(1), session(2)
         cutoff = datetime(2020, 1, 2, 8, tzinfo=UTC)

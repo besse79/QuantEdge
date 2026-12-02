@@ -36,9 +36,21 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
+class ExecutionDecision:
+    signal_day: date
+    execution_day: date
+    target: bool
+    outcome: str
+    requested_quantity: int
+    sizing_price: float | None
+    execution_price: float
+
+
+@dataclass(frozen=True)
 class BacktestResult:
     trades: tuple[Trade, ...]
     snapshots: tuple[Snapshot, ...]
+    execution_decisions: tuple[ExecutionDecision, ...] = ()
 
 
 def backtest(
@@ -78,6 +90,7 @@ def backtest(
     cash, quantity = float(initial_cash), 0
     trades: list[Trade] = []
     snapshots: list[Snapshot] = []
+    decisions: list[ExecutionDecision] = []
     pending = iter(sorted(signals.items()))
     next_signal = next(pending, None)
     for bar in bars:
@@ -88,25 +101,33 @@ def backtest(
             signal_day, target = next_signal
             next_signal = next(pending, None)
         if target is not None:
+            outcome, requested, sizing_price = "already_at_target", 0, None
             if target and quantity == 0:
                 sizing_price = closes[signal_day] if sizing == "signal_close" else bar.open
                 raw_amount = (cash - fee_per_order) // sizing_price
                 if not isfinite(raw_amount):
                     raise ValueError("nonfinite position quantity")
                 amount = max(0, int(raw_amount))
+                requested = amount
+                outcome = "insufficient_sizing_cash" if not amount else "unaffordable_at_open"
                 if amount and amount * bar.open + fee_per_order <= cash:
                     cost = amount * bar.open + fee_per_order
                     cash -= cost
                     quantity = amount
                     trades.append(Trade(bar.day, "BUY", amount, bar.open, fee_per_order))
+                    outcome = "filled"
             elif not target and quantity:
+                requested = quantity
                 if cash + quantity * bar.open < fee_per_order:
                     raise ValueError("insufficient cash to cover exit fee")
                 cash += quantity * bar.open - fee_per_order
                 trades.append(Trade(bar.day, "SELL", quantity, bar.open, fee_per_order))
                 quantity = 0
+                outcome = "filled"
+            decisions.append(ExecutionDecision(signal_day, bar.day, target, outcome,
+                                               requested, sizing_price, bar.open))
         equity = cash + quantity * bar.close
         if not isfinite(cash) or not isfinite(equity):
             raise ValueError("nonfinite portfolio valuation")
         snapshots.append(Snapshot(bar.day, cash, quantity, equity))
-    return BacktestResult(tuple(trades), tuple(snapshots))
+    return BacktestResult(tuple(trades), tuple(snapshots), tuple(decisions))
