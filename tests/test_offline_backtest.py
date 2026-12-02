@@ -20,6 +20,17 @@ def revision(day, number, close, available_day, quality="valid"):
 
 
 class OfflineBacktestTests(unittest.TestCase):
+    def test_late_visible_omitted_session_aborts_before_later_signal(self):
+        rows = [revision(1, 1, 10, 1), revision(3, 1, 10, 3),
+                revision(4, 1, 10, 4), revision(2, 1, 10, 4)]
+        seen = []
+        with self.assertRaisesRegex(ValueError, "skips a visible session"):
+            run_offline_backtests_with_audit(
+                rows, currency="EUR", history_start=date(2020, 1, 1),
+                sessions=[session(1), session(3), session(4)],
+                signals=[lambda history, day: seen.append(day)])
+        self.assertEqual(seen, [date(2020, 1, 1), date(2020, 1, 3)])
+
     def test_execution_decisions_explain_gap_and_later_fill(self):
         rows = [revision(1, 1, 10, 1), revision(2, 1, 10, 2),
                 revision(3, 1, 10, 3)]

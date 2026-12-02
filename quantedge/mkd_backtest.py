@@ -111,7 +111,7 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
     # gives close times for replay sessions. Apply them to every revision,
     # including corrections that only become available on a later day.
     known_session_closes = {session.day: session.closes_at for session in sessions}
-    previous_day = None
+    replay_days = {session.day for session in sessions}
     for session in sessions:
         history = load_history(connection, instrument_id=instrument_id,
                                provider=provider, currency=currency,
@@ -125,11 +125,11 @@ def run_mkd_backtests(connection, *, instrument_id, provider, currency,
             expected_days = {day for day in session_closes if day <= session.day}
             if {bar.day for bar in history} != expected_days:
                 raise ValueError("incomplete qualified calendar history")
-        # Detect omitted sessions present in the history visible at this cutoff.
-        if previous_day is not None and any(
-                previous_day < bar.day < session.day for bar in history):
+        # A previously omitted session may only become visible several cutoffs
+        # later. Check the entire replay interval, not just the latest gap.
+        if any(sessions[0].day <= bar.day <= session.day and bar.day not in replay_days
+               for bar in history):
             raise ValueError("execution calendar skips a visible session")
-        previous_day = session.day
         bar = history[-1]
         bars.append(Bar(bar.day, execution_prices[bar.day], bar.close)
                     if execution_prices is not None and bar.day in execution_prices else bar)
