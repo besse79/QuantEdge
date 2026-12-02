@@ -34,6 +34,18 @@ class OfflineCLITests(unittest.TestCase):
             with patch("socket.socket", side_effect=AssertionError("network access")), contextlib.redirect_stdout(output):
                 main(args)
             report = json.loads(output.getvalue())
+            fx_path = Path(directory) / "fx.json"
+            fx_path.write_text(json.dumps([dict(day=days[0].isoformat(), revision=1,
+                base="EUR", quote="USD", rate="1.25", quality_status="valid",
+                published_at=stamp(days[0], 17), first_available_at=stamp(days[0], 17))]))
+            marked_output = io.StringIO()
+            with patch("socket.socket", side_effect=AssertionError("network access")), contextlib.redirect_stdout(marked_output):
+                main(args + ["--fx-revisions", str(fx_path)])
+            marked = json.loads(marked_output.getvalue())
+            self.assertFalse(marked["paper_eligible"])
+            self.assertEqual(marked["eur_valuation"]["strategy"][0]["equity_eur"], "400.00")
+            self.assertEqual(marked["eur_valuation"]["benchmark"][0]["fx_revision"]["revision"], 1)
+            self.assertEqual(marked["result"], report["result"])
             self.assertEqual(report["execution_assumption"], "caller_supplied_opening_evidence")
             self.assertFalse(report["paper_eligible"])
             self.assertEqual(report["benchmark_result"]["trades"][0]["price"], 8)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .offline_backtest import Revision, run_offline_backtests, run_offline_backtests_with_audit
 from .mkd_backtest import OpeningEvidence
+from .offline_fx import FXRevision, mark_to_eur
 from .research import momentum_signal, performance
 from .research_cli import parse_sessions
 
@@ -38,6 +39,22 @@ def parse_opening_evidence(path):
     return evidence
 
 
+def parse_fx_revisions(path):
+    rows = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(rows, list):
+        raise ValueError("FX revisions must be a list")
+    return [FXRevision(day=date.fromisoformat(row["day"]), revision=row["revision"],
+                       base=row["base"], quote=row["quote"], rate=row["rate"],
+                       quality_status=row["quality_status"],
+                       published_at=datetime.fromisoformat(row["published_at"]),
+                       first_available_at=datetime.fromisoformat(row["first_available_at"]))
+            for row in rows]
+
+
+def asdict_mark(mark):
+    return dict(mark, fx_revision=asdict(mark["fx_revision"]) if mark["fx_revision"] else None)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revisions", required=True)
@@ -46,6 +63,7 @@ def main(argv=None):
     parser.add_argument("--history-start", type=date.fromisoformat, required=True)
     parser.add_argument("--verify-calendar")
     parser.add_argument("--opening-evidence", help="JSON manifest of opening observations")
+    parser.add_argument("--fx-revisions", help="uncertified EUR/USD revisions for EUR equity marks")
     parser.add_argument("--audit-history", action="store_true",
                         help="include selected revisions at each cutoff (can be large)")
     parser.add_argument("--cash", type=float, default=500.0)
@@ -87,6 +105,13 @@ def main(argv=None):
                                                "retrospective_session_open"),
                       "metrics": metrics, "result": asdict(result),
                       "benchmark_result": asdict(benchmark)}
+    if args.fx_revisions:
+        fx_rows = parse_fx_revisions(args.fx_revisions)
+        report["eur_valuation"] = {
+            "kind": "research_only_mark_to_market_no_fx_execution",
+            "strategy": [asdict_mark(mark) for mark in mark_to_eur(result, sessions, fx_rows, currency=args.currency)],
+            "benchmark": [asdict_mark(mark) for mark in mark_to_eur(benchmark, sessions, fx_rows, currency=args.currency)],
+        }
     if args.audit_history:
         report["run_parameters"] = {
             "currency": args.currency, "history_start": args.history_start,
