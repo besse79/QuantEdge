@@ -8,6 +8,7 @@ No network, database access, or real orders.
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+from fractions import Fraction
 from typing import Mapping, Sequence
 
 
@@ -87,7 +88,8 @@ def backtest(
     closes = {bar.day: bar.close for bar in bars}
     if sizing == "signal_close" and any(day not in closes for day in signals):
         raise ValueError("signal-close sizing requires a bar for every signal")
-    cash, quantity = float(initial_cash), 0
+    # Account for quoted decimal values exactly until constructing the report.
+    cash, fee, quantity = Fraction(str(initial_cash)), Fraction(str(fee_per_order)), 0
     trades: list[Trade] = []
     snapshots: list[Snapshot] = []
     decisions: list[ExecutionDecision] = []
@@ -104,30 +106,38 @@ def backtest(
             outcome, requested, sizing_price = "already_at_target", 0, None
             if target and quantity == 0:
                 sizing_price = closes[signal_day] if sizing == "signal_close" else bar.open
-                raw_amount = (cash - fee_per_order) // sizing_price
-                if not isfinite(raw_amount):
-                    raise ValueError("nonfinite position quantity")
-                amount = max(0, int(raw_amount))
+                amount = max(0, (cash - fee) // Fraction(str(sizing_price)))
+                try:
+                    if not isfinite(float(amount)):
+                        raise ValueError("nonfinite position quantity")
+                except OverflowError as exc:
+                    raise ValueError("nonfinite position quantity") from exc
                 requested = amount
                 outcome = "insufficient_sizing_cash" if not amount else "unaffordable_at_open"
-                if amount and amount * bar.open + fee_per_order <= cash:
-                    cost = amount * bar.open + fee_per_order
+                opening = Fraction(str(bar.open))
+                if amount and amount * opening + fee <= cash:
+                    cost = amount * opening + fee
                     cash -= cost
                     quantity = amount
                     trades.append(Trade(bar.day, "BUY", amount, bar.open, fee_per_order))
                     outcome = "filled"
             elif not target and quantity:
                 requested = quantity
-                if cash + quantity * bar.open < fee_per_order:
+                proceeds = quantity * Fraction(str(bar.open))
+                if cash + proceeds < fee:
                     raise ValueError("insufficient cash to cover exit fee")
-                cash += quantity * bar.open - fee_per_order
+                cash += proceeds - fee
                 trades.append(Trade(bar.day, "SELL", quantity, bar.open, fee_per_order))
                 quantity = 0
                 outcome = "filled"
             decisions.append(ExecutionDecision(signal_day, bar.day, target, outcome,
                                                requested, sizing_price, bar.open))
-        equity = cash + quantity * bar.close
-        if not isfinite(cash) or not isfinite(equity):
+        equity = cash + quantity * Fraction(str(bar.close))
+        try:
+            cash_value, equity_value = float(cash), float(equity)
+        except OverflowError as exc:
+            raise ValueError("nonfinite portfolio valuation") from exc
+        if not isfinite(cash_value) or not isfinite(equity_value):
             raise ValueError("nonfinite portfolio valuation")
-        snapshots.append(Snapshot(bar.day, cash, quantity, equity))
+        snapshots.append(Snapshot(bar.day, cash_value, quantity, equity_value))
     return BacktestResult(tuple(trades), tuple(snapshots), tuple(decisions))

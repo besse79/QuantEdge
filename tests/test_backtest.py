@@ -62,6 +62,26 @@ class PointInTimeBacktestTests(unittest.TestCase):
         self.assertEqual(result.trades[0].quantity, 4)
         self.assertEqual(result.snapshots[1].cash, 19)
 
+    def test_decimal_prices_and_fees_use_exact_budget(self):
+        bars = [Bar(d(16), 0.1, 0.1), Bar(d(17), 0.1, 0.1),
+                Bar(d(18), 0.2, 0.2)]
+        result = backtest(bars, {d(16): True, d(17): False},
+                          initial_cash=0.31, fee_per_order=0.01)
+        self.assertEqual([(t.side, t.quantity) for t in result.trades],
+                         [("BUY", 3), ("SELL", 3)])
+        self.assertEqual(result.snapshots[1].cash, 0.0)
+        self.assertEqual(result.snapshots[2].cash, 0.59)
+
+    def test_decimal_gap_does_not_make_exactly_affordable_order_fail(self):
+        bars = [Bar(d(16), 0.1, 0.1), Bar(d(17), 0.1, 0.1)]
+        for sizing in ("signal_close", "execution_open"):
+            with self.subTest(sizing=sizing):
+                result = backtest(bars, {d(16): True}, initial_cash=0.3,
+                                  sizing=sizing)
+                self.assertEqual(result.execution_decisions[0].outcome, "filled")
+                self.assertEqual(result.trades[0].quantity, 3)
+                self.assertEqual(result.snapshots[-1].cash, 0.0)
+
     def test_exit_fee_cannot_create_negative_cash(self):
         bars = [Bar(d(16), 10, 10), Bar(d(17), 90, 90), Bar(d(18), 1, 1)]
         with self.assertRaisesRegex(ValueError, "exit fee"):
