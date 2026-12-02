@@ -1,5 +1,6 @@
 """Isolated PostgreSQL PAPER ledger. Explicit initialization; no MKD writes."""
 from decimal import Decimal
+from datetime import datetime, timezone
 from uuid import UUID
 
 SCHEMA = """
@@ -14,7 +15,7 @@ CREATE TABLE IF NOT EXISTS qe_paper_trade (
  quantity bigint NOT NULL CHECK(quantity>0),
  price numeric(24,8) NOT NULL CHECK(price>0),
  fee numeric(24,8) NOT NULL CHECK(fee>=0),
- executed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+ executed_at timestamptz NOT NULL
 );
 INSERT INTO qe_paper_account(id,cash) VALUES(1,500) ON CONFLICT DO NOTHING;
 """
@@ -62,10 +63,13 @@ def calculate_cash(cash, held, side, quantity, price, fee):
     return result
 
 def record_simulated_trade(connection, *, event_id, instrument_id, side, quantity,
-                           price, fee, authorized=False):
+                           price, fee, executed_at, authorized=False):
     """Atomic caller-owned transaction, for explicitly authorized PAPER tests."""
     if authorized is not True:
         raise ValueError("PAPER execution not authorized")
+    if (not isinstance(executed_at, datetime) or executed_at.utcoffset() is None
+            or executed_at > datetime.now(timezone.utc)):
+        raise ValueError("invalid simulated execution time")
     event_id, instrument_id = UUID(str(event_id)), UUID(str(instrument_id))
     price, fee = Decimal(str(price)), Decimal(str(fee))
     if type(quantity) is not int or quantity<=0 or side not in ("BUY","SELL"):
@@ -81,15 +85,15 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
             row=cursor.fetchone()
             if row is None:
                 raise ValueError("PAPER account not initialized")
-            cursor.execute("SELECT instrument_id,side,quantity,price,fee FROM qe_paper_trade WHERE event_id=%s",(event_id,))
+            cursor.execute("SELECT instrument_id,side,quantity,price,fee,executed_at FROM qe_paper_trade WHERE event_id=%s",(event_id,))
             existing=cursor.fetchone()
             if existing is not None:
-                if tuple(existing)!=(instrument_id,side,quantity,price,fee):
+                if tuple(existing)!=(instrument_id,side,quantity,price,fee,executed_at):
                     raise ValueError("conflicting event id")
                 return "duplicate"
             cursor.execute("SELECT COALESCE(SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END),0) FROM qe_paper_trade WHERE instrument_id=%s",(instrument_id,))
             held=int(cursor.fetchone()[0])
             balance=calculate_cash(row[0],held,side,quantity,price,fee)
-            cursor.execute("INSERT INTO qe_paper_trade(event_id,instrument_id,side,quantity,price,fee) VALUES(%s,%s,%s,%s,%s,%s)",(event_id,instrument_id,side,quantity,price,fee))
+            cursor.execute("INSERT INTO qe_paper_trade(event_id,instrument_id,side,quantity,price,fee,executed_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",(event_id,instrument_id,side,quantity,price,fee,executed_at))
             cursor.execute("UPDATE qe_paper_account SET cash=%s WHERE id=1",(balance,))
             return "recorded"

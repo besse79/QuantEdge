@@ -41,6 +41,6 @@ def execute_batch(connection, intents, fills, *, authorized=False):
             raise ValueError("invalid fill exchange calendar") from exc
         if fill.get("session")!=intent.get("execution_session") or not intent.get("execution_session"):
             raise ValueError("execution session mismatch")
-        prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=fill["price"],fee=fill["fee"],authorized=True))
+        prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=fill["price"],fee=fill["fee"],executed_at=execution,authorized=True))
     with connection.transaction():
         return [record_simulated_trade(connection,**trade) for trade in prepared]

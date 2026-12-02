@@ -1,5 +1,6 @@
 import os
 import unittest
+from datetime import datetime, timezone
 from uuid import uuid4
 from quantedge.paper_ledger import initialize, snapshot, record_simulated_trade
 
@@ -11,12 +12,13 @@ class PostgresLedgerTests(unittest.TestCase):
             initialize(conn)
             before=snapshot(conn)
             instrument,event=uuid4(),uuid4()
-            args=dict(event_id=event,instrument_id=instrument,side="BUY",quantity=2,price=10,fee=1,authorized=True)
+            executed_at = datetime.now(timezone.utc)
+            args=dict(event_id=event,instrument_id=instrument,side="BUY",quantity=2,price=10,fee=1,executed_at=executed_at,authorized=True)
             self.assertEqual(record_simulated_trade(conn,**args),"recorded")
             self.assertEqual(record_simulated_trade(conn,**args),"duplicate")
             self.assertEqual(float(snapshot(conn)["cash"]),float(before["cash"])-21)
             with self.assertRaises(ValueError):
                 record_simulated_trade(conn,**dict(args,quantity=3))
-            self.assertEqual(record_simulated_trade(conn,event_id=uuid4(),instrument_id=instrument,side="SELL",quantity=2,price=11,fee=1,authorized=True),"recorded")
+            self.assertEqual(record_simulated_trade(conn,event_id=uuid4(),instrument_id=instrument,side="SELL",quantity=2,price=11,fee=1,executed_at=executed_at,authorized=True),"recorded")
             self.assertEqual(snapshot(conn),before)
             conn.rollback()

@@ -41,6 +41,7 @@ class ExecutionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "calendar"):
                 execute_batch(c,[dict(intent, signal_session="2026-11-25")],{"a":fill},authorized=True)
         record.assert_called_once()
+        self.assertEqual(record.call_args.kwargs["executed_at"], datetime.fromisoformat(fill["executed_at"]))
         with self.assertRaises(ValueError):
             execute_batch(c,[intent],{"a":dict(fill,quality_status="legacy_unverified")},authorized=True)
 

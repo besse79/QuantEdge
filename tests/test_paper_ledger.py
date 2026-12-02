@@ -1,8 +1,38 @@
 import unittest
 from unittest.mock import MagicMock
-from quantedge.paper_ledger import initialize, calculate_cash
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+from quantedge.paper_ledger import initialize, calculate_cash, record_simulated_trade
 
 class LedgerTests(unittest.TestCase):
+    def test_execution_time_is_recorded_and_part_of_idempotency(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        event, instrument = uuid4(), uuid4()
+        executed = datetime(2020, 1, 2, 16, tzinfo=timezone.utc)
+        args = dict(event_id=event, instrument_id=instrument, side="BUY", quantity=1,
+                    price=10, fee=0, executed_at=executed, authorized=True)
+        cursor.fetchone.side_effect = [("quantedge_paper",), (500,), None, (0,)]
+        self.assertEqual(record_simulated_trade(connection, **args), "recorded")
+        insert = next(call for call in cursor.execute.call_args_list
+                      if "INSERT INTO qe_paper_trade" in call.args[0])
+        self.assertEqual(insert.args[1][-1], executed)
+        cursor.fetchone.side_effect = [("quantedge_paper",), (490,),
+                                      (instrument, "BUY", 1, 10, 0, executed)]
+        self.assertEqual(record_simulated_trade(connection, **args), "duplicate")
+        cursor.fetchone.side_effect = [("quantedge_paper",), (490,),
+                                      (instrument, "BUY", 1, 10, 0, executed)]
+        with self.assertRaisesRegex(ValueError, "conflicting event"):
+            record_simulated_trade(connection, **dict(args, executed_at=executed + timedelta(hours=1)))
+
+    def test_invalid_execution_time_fails_before_transaction(self):
+        connection = MagicMock()
+        for value in (datetime(2020, 1, 1), datetime.now(timezone.utc) + timedelta(days=1)):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "execution time"):
+                record_simulated_trade(connection, event_id=uuid4(), instrument_id=uuid4(),
+                                       side="BUY", quantity=1, price=10, fee=0,
+                                       executed_at=value, authorized=True)
+        connection.transaction.assert_not_called()
     def test_cash(self):
         self.assertEqual(calculate_cash(500,0,"BUY",3,30,1),409)
         self.assertEqual(calculate_cash(409,3,"SELL",3,35,1),513)
