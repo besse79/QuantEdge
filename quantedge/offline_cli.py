@@ -55,10 +55,23 @@ def main(argv=None):
     opening_evidence = (parse_opening_evidence(args.opening_evidence)
                         if args.opening_evidence else None)
     sessions = parse_sessions(args.sessions)
+    decisions = []
+
+    def audited_signal(name, signal):
+        def evaluate(history, day):
+            target = signal(history, day)
+            decisions.append({"day": day, "strategy": name, "target": target})
+            return target
+        return evaluate
+
+    signals = (momentum_signal, lambda *_: True)
+    if args.audit_history:
+        signals = tuple(audited_signal(name, signal) for name, signal in
+                        zip(("momentum", "buy_and_hold"), signals))
     output = replay(
         parse_revisions(args.revisions), currency=args.currency,
         history_start=args.history_start, sessions=sessions,
-        signals=(momentum_signal, lambda *_: True), initial_cash=args.cash,
+        signals=signals, initial_cash=args.cash,
         fee_per_order=args.fee, calendar_name=args.verify_calendar,
         opening_evidence=opening_evidence)
     if args.audit_history:
@@ -75,7 +88,14 @@ def main(argv=None):
                       "metrics": metrics, "result": asdict(result),
                       "benchmark_result": asdict(benchmark)}
     if args.audit_history:
+        report["run_parameters"] = {
+            "currency": args.currency, "history_start": args.history_start,
+            "calendar_name": args.verify_calendar, "initial_cash": args.cash,
+            "fee_per_order": args.fee, "sizing": "signal_close",
+            "sessions": [asdict(session) for session in sessions],
+        }
         report["history_audit"] = [asdict(snapshot) for snapshot in audit]
+        report["decision_audit"] = decisions
         # Record the price used for every possible execution, including days on
         # which neither strategy trades. The historical revision and opening
         # observation are separate assertions with different availability times.

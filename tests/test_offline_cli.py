@@ -41,6 +41,19 @@ class OfflineCLITests(unittest.TestCase):
             with contextlib.redirect_stdout(output):
                 main(args + ["--audit-history"])
             audited_report = json.loads(output.getvalue())
+            self.assertEqual(audited_report["run_parameters"], {
+                "currency": "USD", "history_start": days[0].isoformat(),
+                "calendar_name": None, "initial_cash": 500.0,
+                "fee_per_order": 0.0, "sizing": "signal_close", "sessions": sessions,
+            })
+            self.assertEqual(audited_report["decision_audit"], [
+                {"day": days[0].isoformat(), "strategy": "momentum", "target": None},
+                {"day": days[0].isoformat(), "strategy": "buy_and_hold", "target": True},
+                {"day": days[1].isoformat(), "strategy": "momentum", "target": None},
+                {"day": days[1].isoformat(), "strategy": "buy_and_hold", "target": True},
+            ])
+            self.assertEqual(audited_report["result"], report["result"])
+            self.assertEqual(audited_report["benchmark_result"], report["benchmark_result"])
             audit = audited_report["history_audit"]
             self.assertEqual([entry["day"] for entry in audit], [d.isoformat() for d in days])
             self.assertEqual(audit[0]["revisions"][0]["revision"], 1)
