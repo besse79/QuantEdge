@@ -232,6 +232,50 @@ class CycleTests(unittest.TestCase):
         snapshot.assert_not_called()
         mkd.cursor.assert_not_called()
         self.assertIsNotNone(paper.transaction.return_value.__exit__.call_args.args[0])
+        query, parameters = paper.cursor.return_value.__enter__.return_value.execute.call_args.args
+        self.assertIn("executed_at >= %s", query)
+        self.assertEqual(parameters, (datetime.fromisoformat(row["signal_at"]),))
+
+    def test_signal_cutoff_excludes_later_and_simultaneous_account_trades(self):
+        key = str(uuid4())
+        signal_at = datetime(2026, 11, 26, 18, tzinfo=timezone.utc)
+        row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
+                   close=10, research_candidate=True, signal_session="2026-11-26",
+                   history_calendar="XPAR", signal_close="2026-11-26T16:30:00+00:00",
+                   signal_at=signal_at.isoformat())
+        session = dict(execution_session="2026-11-27", calendar="XPAR",
+                       session_close="2026-11-27T16:30:00+00:00", signal_at=row["signal_at"])
+        for offset in (-1, 0, 1):
+            with self.subTest(seconds_after_signal=offset):
+                paper = MagicMock()
+                cursor = paper.cursor.return_value.__enter__.return_value
+                trade_time = signal_at + timedelta(seconds=offset)
+                responses = iter([("quantedge_paper",), (500,), (date(2026, 11, 27),), None])
+                def fetchone():
+                    args = cursor.execute.call_args.args
+                    query = args[0]
+                    if "FROM qe_paper_trade" in query:
+                        params = args[1]
+                        self.assertIn("executed_at >= %s", query)
+                        return (1,) if trade_time >= params[0] else None
+                    return next(responses)
+                cursor.fetchone.side_effect = fetchone
+                with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
+                     patch("quantedge.paper_cycle.snapshot", return_value={}) as snapshot, \
+                     patch("quantedge.paper_cycle.load_fill", return_value={}), \
+                     patch("quantedge.paper_cycle.rebalance", return_value=[]), \
+                     patch("quantedge.paper_cycle.execute_batch", return_value=[]):
+                    kwargs = dict(as_of=datetime(2026, 11, 27, 20, tzinfo=timezone.utc),
+                                  fx_provider="test", universe_verified=True, authorized=True)
+                    report = dict(source="MKD_QUALIFIED_HISTORY", ranked=[row], rejected=[])
+                    if offset >= 0:
+                        with self.assertRaisesRegex(ValueError, "chronological order"):
+                            run_cycle(None, paper, report, [key], {key: session}, **kwargs)
+                        snapshot.assert_not_called()
+                    else:
+                        result = run_cycle(None, paper, report, [key], {key: session}, **kwargs)
+                        self.assertEqual(result["status"], "recorded")
+                        snapshot.assert_called_once()
 
     def test_duplicate_cycle_remains_idempotent(self):
         key = str(uuid4())

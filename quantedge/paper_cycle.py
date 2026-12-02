@@ -119,10 +119,11 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
             c.execute("SELECT 1 FROM qe_paper_cycle WHERE session_date > %s LIMIT 1", (day,))
             if c.fetchone() is not None:
                 raise ValueError("PAPER cycles must be applied in chronological order")
-            # Direct ledger trades may exist without a cycle marker. Even a
-            # no-order cycle must not use a portfolio containing later trades.
-            earliest_close = min(datetime.fromisoformat(s["session_close"]) for s in sessions.values())
-            c.execute("SELECT 1 FROM qe_paper_trade WHERE executed_at > %s LIMIT 1", (earliest_close,))
+            # Quantities are decided at the signal cutoff, so the account must
+            # not contain trades at or after that instant. Equal timestamps do
+            # not establish whether the trade preceded the decision.
+            signal_cutoff = signal_snapshot[1]
+            c.execute("SELECT 1 FROM qe_paper_trade WHERE executed_at >= %s LIMIT 1", (signal_cutoff,))
             if c.fetchone() is not None:
                 raise ValueError("PAPER cycles must be applied in chronological order")
         account=snapshot(paper)
