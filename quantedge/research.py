@@ -14,18 +14,21 @@ def performance(result, initial_cash):
     if not isfinite(initial_cash) or initial_cash <= 0:
         raise ValueError("invalid initial cash")
     values = [initial_cash] + [s.equity for s in result.snapshots]
+    return _performance_values(values, len(result.trades))
+
+def _performance_values(values, trade_count):
     if any(not isfinite(v) or v <= 0 for v in values):
         raise ValueError("invalid equity series")
-    peak, drawdown = initial_cash, 0.0
+    peak, drawdown = values[0], 0.0
     for value in values:
         peak = max(peak, value)
         drawdown = max(drawdown, 1 - value / peak)
     returns = [b / a - 1 for a, b in zip(values, values[1:])]
     volatility = stdev(returns) if len(returns) > 1 else 0
-    return {"total_return": values[-1] / initial_cash - 1,
+    return {"total_return": values[-1] / values[0] - 1,
             "max_drawdown": drawdown,
             "sharpe_zero_rf_252": sqrt(252) * mean(returns) / volatility if volatility else None,
-            "trade_count": len(result.trades), "paper_eligible": False}
+            "trade_count": trade_count, "paper_eligible": False}
 
 def run_momentum(connection, **kwargs):
     if kwargs.get('currency') not in ('EUR', 'USD'):

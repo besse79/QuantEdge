@@ -77,3 +77,29 @@ def mark_to_eur(result, sessions, revisions, *, currency, max_age_days=4):
         marks.append({'day': snapshot.day, 'cutoff': cutoff, 'native_equity': str(snapshot.equity),
                       'eur_per_unit': str(rate), 'equity_eur': str(equity), 'fx_revision': selected})
     return tuple(marks)
+
+
+def eur_mark_performance(marks, result):
+    """Measure EUR-marked equity from the first cutoff to the last.
+
+    No initial FX conversion is assumed. The first mark is the baseline;
+    subsequent marks determine returns, including currency movements.
+    """
+    from .research import _performance_values
+
+    marks = tuple(marks)
+    if not marks or len(marks) != len(result.snapshots):
+        raise ValueError('snapshot and mark mismatch')
+    values = []
+    for mark, snapshot in zip(marks, result.snapshots):
+        if mark['day'] != snapshot.day:
+            raise ValueError('snapshot and mark mismatch')
+        try:
+            value = float(Decimal(mark['equity_eur']))
+        except (InvalidOperation, ValueError, TypeError, OverflowError) as exc:
+            raise ValueError('invalid EUR equity') from exc
+        values.append(value)
+    metrics = _performance_values(values, len(result.trades))
+    metrics['baseline_day'] = marks[0]['day']
+    metrics['end_day'] = marks[-1]['day']
+    return metrics

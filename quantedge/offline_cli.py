@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .offline_backtest import Revision, run_offline_backtests, run_offline_backtests_with_audit
 from .mkd_backtest import OpeningEvidence
-from .offline_fx import FXRevision, mark_to_eur
+from .offline_fx import FXRevision, mark_to_eur, eur_mark_performance
 from .research import momentum_signal, performance
 from .research_cli import parse_sessions
 
@@ -107,10 +107,16 @@ def main(argv=None):
                       "benchmark_result": asdict(benchmark)}
     if args.fx_revisions:
         fx_rows = parse_fx_revisions(args.fx_revisions)
+        strategy_marks = mark_to_eur(result, sessions, fx_rows, currency=args.currency)
+        benchmark_marks = mark_to_eur(benchmark, sessions, fx_rows, currency=args.currency)
+        eur_metrics = eur_mark_performance(strategy_marks, result)
+        eur_metrics["benchmark"] = eur_mark_performance(benchmark_marks, benchmark)
+        eur_metrics["excess_return"] = eur_metrics["total_return"] - eur_metrics["benchmark"]["total_return"]
         report["eur_valuation"] = {
             "kind": "research_only_mark_to_market_no_fx_execution",
-            "strategy": [asdict_mark(mark) for mark in mark_to_eur(result, sessions, fx_rows, currency=args.currency)],
-            "benchmark": [asdict_mark(mark) for mark in mark_to_eur(benchmark, sessions, fx_rows, currency=args.currency)],
+            "metrics": eur_metrics,
+            "strategy": [asdict_mark(mark) for mark in strategy_marks],
+            "benchmark": [asdict_mark(mark) for mark in benchmark_marks],
         }
     if args.audit_history:
         report["run_parameters"] = {

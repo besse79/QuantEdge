@@ -4,7 +4,7 @@ from decimal import Decimal
 
 from quantedge.backtest import BacktestResult, Snapshot
 from quantedge.mkd_backtest import Session
-from quantedge.offline_fx import FXRevision, mark_to_eur
+from quantedge.offline_fx import FXRevision, mark_to_eur, eur_mark_performance
 
 UTC = timezone.utc
 
@@ -61,6 +61,18 @@ class OfflineFXTests(unittest.TestCase):
         self.assertTrue(all(m['equity_eur'] == '120' and m['fx_revision'] is None for m in marks))
         with self.assertRaises(ValueError):
             mark_to_eur(self.result, self.sessions[:-1], [], currency='EUR')
+
+    def test_eur_performance_uses_first_cutoff_as_baseline(self):
+        marks = self.mark([fx(1, 1, '1.2', 1), fx(2, 1, '2', 2)])
+        metrics = eur_mark_performance(marks, self.result)
+        self.assertAlmostEqual(metrics['total_return'], -0.4)
+        self.assertAlmostEqual(metrics['max_drawdown'], 0.4)
+        self.assertEqual(metrics['baseline_day'], self.sessions[0].day)
+        self.assertEqual(metrics['end_day'], self.sessions[-1].day)
+        self.assertFalse(metrics['paper_eligible'])
+        self.assertEqual(eur_mark_performance(marks[:1], BacktestResult((), self.result.snapshots[:1]))['total_return'], 0)
+        with self.assertRaisesRegex(ValueError, 'mismatch'):
+            eur_mark_performance(marks[1:], self.result)
 
     def test_publication_order_rejected(self):
         row = fx(1, 1, '1', 1)
