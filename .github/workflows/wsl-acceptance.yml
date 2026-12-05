@@ -94,12 +94,31 @@ jobs:
               day,raw,available=db.execute("SELECT effective_date,rate,first_available_at FROM fx_eod WHERE base='EUR' AND quote='USD' AND provider='ecb' AND quality_status='valid' ORDER BY effective_date DESC,revision DESC LIMIT 1").fetchone()
               rate=eur_rate(db,"USD",day=day,as_of=now,provider="ecb")
               assert abs(convert_to_eur(raw*500,rate)-Decimal(500))<Decimal("0.000001")
-              try:
-                  eur_rate(db,"USD",day=day,as_of=available-timedelta(microseconds=1),provider="ecb")
-              except ValueError:
-                  pass
+              cutoff=available-timedelta(microseconds=1)
+              # A previous observable rate is allowed; the new revision is not.
+              rows=db.execute("""SELECT effective_date,rate,quality_status,base,quote,published_at,first_available_at
+                  FROM public.fx_eod
+                  WHERE ((base='EUR' AND quote='USD') OR (base='USD' AND quote='EUR'))
+                    AND provider='ecb' AND effective_date<=%s
+                    AND published_at<=%s AND first_available_at<=%s
+                  ORDER BY effective_date DESC,base ASC,revision DESC NULLS LAST
+                  FETCH FIRST 1 ROW WITH TIES""",(day,cutoff,cutoff)).fetchall()
+              eligible=False
+              if len(rows)==1:
+                  effective,prior,status,base,quote,published,observed=rows[0]
+                  eligible=(day-timedelta(days=4)<=effective<=day<=cutoff.date()
+                            and status=="valid" and prior.is_finite() and prior>0
+                            and effective<=published.date() and published<=observed<=cutoff)
+              if eligible:
+                  expected=Decimal(1)/prior if base=="EUR" else prior
+                  assert eur_rate(db,"USD",day=day,as_of=cutoff,provider="ecb")==expected
               else:
-                  raise AssertionError("FX available before first observation")
+                  try:
+                      eur_rate(db,"USD",day=day,as_of=cutoff,provider="ecb")
+                  except ValueError:
+                      pass
+                  else:
+                      raise AssertionError("FX returned without eligible observable revision")
               account={"cash":"500","positions":[]}
               result=value_portfolio(db,account,day=day,as_of=now,provider="yahoo",fx_provider="ecb")
               assert result["complete"] and Decimal(result["equity_eur"])==500 and not result["execution_authorized"]

@@ -16,3 +16,7 @@ class CalendarTests(unittest.TestCase):
         sessions = exchange_sessions("XNYS", date(2026,11,25), date(2026,11,27))
         self.assertEqual([s.day.day for s in sessions], [25,27])
         self.assertEqual(sessions[1].cutoff.hour, 15)
+
+        delayed = exchange_sessions("XNYS", date(2026, 11, 25), date(2026, 11, 25),
+                                    publication_delay_minutes=600)
+        self.assertEqual(delayed[0].cutoff.date(), date(2026, 11, 26))

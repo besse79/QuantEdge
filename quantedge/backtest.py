@@ -8,6 +8,7 @@ No network, database access, or real orders.
 from dataclasses import dataclass
 from datetime import date
 from math import isfinite
+from fractions import Fraction
 from typing import Mapping, Sequence
 
 
@@ -36,9 +37,21 @@ class Snapshot:
 
 
 @dataclass(frozen=True)
+class ExecutionDecision:
+    signal_day: date
+    execution_day: date
+    target: bool
+    outcome: str
+    requested_quantity: int
+    sizing_price: float | None
+    execution_price: float
+
+
+@dataclass(frozen=True)
 class BacktestResult:
     trades: tuple[Trade, ...]
     snapshots: tuple[Snapshot, ...]
+    execution_decisions: tuple[ExecutionDecision, ...] = ()
 
 
 def backtest(
@@ -47,12 +60,14 @@ def backtest(
     *,
     initial_cash: float = 500.0,
     fee_per_order: float = 0.0,
+    sizing: str = "signal_close",
 ) -> BacktestResult:
     """Run one-instrument all-in PAPER simulation with next-open execution.
 
     Signals are boolean target exposures, observed only after their day's close.
     Missing signal means retain the current exposure. Fractional shares are not
-    supported. Buy quantity is limited by cash including the transaction fee.
+    supported. With signal_close sizing, quantity is fixed using the signal
+    day's close and an unaffordable order is skipped at the next open.
     """
     if isinstance(initial_cash, bool) or not isfinite(initial_cash) or initial_cash <= 0:
         raise ValueError("initial_cash must be finite and positive")
@@ -68,36 +83,61 @@ def backtest(
             raise ValueError("OHLC prices must be finite and positive")
     if any(type(day) is not date or not isinstance(value, bool) for day, value in signals.items()):
         raise ValueError("signals must map dates to booleans")
-    cash, quantity = float(initial_cash), 0
+    if sizing not in ("execution_open", "signal_close"):
+        raise ValueError("invalid sizing mode")
+    closes = {bar.day: bar.close for bar in bars}
+    if sizing == "signal_close" and any(day not in closes for day in signals):
+        raise ValueError("signal-close sizing requires a bar for every signal")
+    # Account for quoted decimal values exactly until constructing the report.
+    cash, fee, quantity = Fraction(str(initial_cash)), Fraction(str(fee_per_order)), 0
     trades: list[Trade] = []
     snapshots: list[Snapshot] = []
+    decisions: list[ExecutionDecision] = []
     pending = iter(sorted(signals.items()))
     next_signal = next(pending, None)
     for bar in bars:
         # Consume only signals published before this opening, including gaps.
         target = None
+        signal_day = None
         while next_signal is not None and next_signal[0] < bar.day:
-            target = next_signal[1]
+            signal_day, target = next_signal
             next_signal = next(pending, None)
         if target is not None:
+            outcome, requested, sizing_price = "already_at_target", 0, None
             if target and quantity == 0:
-                raw_amount = (cash - fee_per_order) // bar.open
-                if not isfinite(raw_amount):
-                    raise ValueError("nonfinite position quantity")
-                amount = max(0, int(raw_amount))
-                if amount:
-                    cost = amount * bar.open + fee_per_order
+                sizing_price = closes[signal_day] if sizing == "signal_close" else bar.open
+                amount = max(0, (cash - fee) // Fraction(str(sizing_price)))
+                try:
+                    if not isfinite(float(amount)):
+                        raise ValueError("nonfinite position quantity")
+                except OverflowError as exc:
+                    raise ValueError("nonfinite position quantity") from exc
+                requested = amount
+                outcome = "insufficient_sizing_cash" if not amount else "unaffordable_at_open"
+                opening = Fraction(str(bar.open))
+                if amount and amount * opening + fee <= cash:
+                    cost = amount * opening + fee
                     cash -= cost
                     quantity = amount
                     trades.append(Trade(bar.day, "BUY", amount, bar.open, fee_per_order))
+                    outcome = "filled"
             elif not target and quantity:
-                if cash + quantity * bar.open < fee_per_order:
+                requested = quantity
+                proceeds = quantity * Fraction(str(bar.open))
+                if cash + proceeds < fee:
                     raise ValueError("insufficient cash to cover exit fee")
-                cash += quantity * bar.open - fee_per_order
+                cash += proceeds - fee
                 trades.append(Trade(bar.day, "SELL", quantity, bar.open, fee_per_order))
                 quantity = 0
-        equity = cash + quantity * bar.close
-        if not isfinite(cash) or not isfinite(equity):
+                outcome = "filled"
+            decisions.append(ExecutionDecision(signal_day, bar.day, target, outcome,
+                                               requested, sizing_price, bar.open))
+        equity = cash + quantity * Fraction(str(bar.close))
+        try:
+            cash_value, equity_value = float(cash), float(equity)
+        except OverflowError as exc:
+            raise ValueError("nonfinite portfolio valuation") from exc
+        if not isfinite(cash_value) or not isfinite(equity_value):
             raise ValueError("nonfinite portfolio valuation")
-        snapshots.append(Snapshot(bar.day, cash, quantity, equity))
-    return BacktestResult(tuple(trades), tuple(snapshots))
+        snapshots.append(Snapshot(bar.day, cash_value, quantity, equity_value))
+    return BacktestResult(tuple(trades), tuple(snapshots), tuple(decisions))

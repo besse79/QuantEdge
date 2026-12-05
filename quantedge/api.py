@@ -100,7 +100,7 @@ def daily_scan(request: ScanRequest, observed: bool = False):
             if observed:
                 return scan_observed(candidates,start=request.start,end=request.end,as_of=datetime.now(timezone.utc))
             return scan(connection, candidates, start=request.start, end=request.end,
-                        as_of=session.cutoff)
+                        as_of=session.cutoff, session_close=session.closes_at)
     except (ValueError, KeyError):
         raise HTTPException(422, "Invalid scan or unavailable session") from None
     except psycopg.Error:

@@ -8,7 +8,8 @@ class ValidationRegression(unittest.TestCase):
         return run_mkd_backtest(None, instrument_id="x", provider="x",
             currency=currency, history_start=date(2026,1,2),
             sessions=[Session(date(2026,1,2), datetime(2026,1,2,9,tzinfo=timezone.utc),
-                              datetime(2026,1,2,18,tzinfo=timezone.utc))],
+                              datetime(2026,1,2,18,tzinfo=timezone.utc),
+                              datetime(2026,1,2,17,tzinfo=timezone.utc))],
             signal=lambda *_: None)
 
     @patch("quantedge.mkd_backtest.load_history")

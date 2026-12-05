@@ -20,6 +20,8 @@ class MKDHistoryTests(unittest.TestCase):
         self.assertEqual(load_history(self.connection, **self.args)[0].close, 11)
         sql, params = self.cursor.execute.call_args.args
         self.assertIn("revision DESC", sql)
+        self.assertIn("rank() OVER (PARTITION BY session_date", sql)
+        self.assertIn("WHERE revision_rank = 1", sql)
         self.assertIn("first_available_at <= %s", sql)
         self.assertEqual(params[-2:], (self.cutoff, self.cutoff))
         self.connection.commit.assert_not_called()
@@ -68,3 +70,12 @@ class MKDHistoryTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, 'invalid MKD prices'):
                         load_history(self.connection, **self.args)
         self.connection.commit.assert_not_called()
+
+    def test_same_day_close_must_be_published_after_session_close(self):
+        close = datetime(2026, 11, 18, 21, tzinfo=timezone.utc)
+        before = datetime(2026, 11, 18, 20, tzinfo=timezone.utc)
+        self.cursor.fetchall.return_value = [self.row[:5] + (before, self.published)]
+        with self.assertRaisesRegex(ValueError, "unqualified"):
+            load_history(self.connection, end_session_close=close, **self.args)
+        self.cursor.fetchall.return_value = [self.row]
+        self.assertEqual(load_history(self.connection, end_session_close=close, **self.args)[0].close, 11)
