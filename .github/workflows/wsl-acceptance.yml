@@ -164,7 +164,13 @@ jobs:
       - name: Install isolated local preview
         if: github.ref == 'refs/heads/main'
         run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           bash scripts/install_preview.sh
+          expected="$HOME/quantedge-preview/releases/$(git rev-parse HEAD)"
+          test "$(systemctl --user show -p WorkingDirectory --value quantedge-preview-api.service)" = "$expected"
+          test "$(systemctl --user show -p WorkingDirectory --value quantedge-preview-web.service)" = "$expected/web"
           for unit in quantedge-preview-db.service quantedge-preview-api.service quantedge-preview-web.service; do
             systemctl --user is-active "$unit"
             systemctl --user is-enabled "$unit"
