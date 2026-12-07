@@ -53,7 +53,11 @@ def load_history(connection, *, instrument_id, provider, currency, start, end, a
         raise ValueError("no qualified history available")
     bars = []
     for day, opening, closing, row_currency, quality, published, available in rows:
-        if (quality != "valid" or row_currency != currency or
+        if quality != "valid":
+            # Preserve the source quality decision in the caller's exclusion
+            # report.  This is diagnostic only; staged rows stay ineligible.
+            raise ValueError(f"unqualified MKD history: quality_status={quality}")
+        if (row_currency != currency or
                 not isinstance(published, datetime) or published.utcoffset() is None or
                 not isinstance(available, datetime) or available.utcoffset() is None or
                 not published <= available <= as_of or type(day) is not date or

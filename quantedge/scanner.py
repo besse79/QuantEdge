@@ -11,6 +11,27 @@ class Candidate:
     provider: str
     currency: str
 
+
+def _rejection(candidate, reason, *, source="MarketDataHub"):
+    text = str(reason)
+    quality = None
+    marker = "quality_status="
+    if marker in text:
+        quality = text.split(marker, 1)[1].split()[0].strip(",;")
+    if quality is not None:
+        category = "data_quality"
+    elif "incomplete" in text or "missing" in text:
+        category = "history_incomplete"
+    elif "no qualified history" in text:
+        category = "no_qualified_history"
+    elif "invalid" in text or "duplicate" in text:
+        category = "invalid_data"
+    else:
+        category = "scan_rejected"
+    return dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
+                currency=candidate.currency, source=source, quality_status=quality,
+                reason_code=category, reason=text)
+
 def scan(connection, candidates, *, start, end, as_of, session_close, calendar_name=None):
     if (type(end) is not date or not isinstance(as_of, datetime)
             or as_of.utcoffset() is None or not isinstance(session_close, datetime)
@@ -47,6 +68,7 @@ def scan(connection, candidates, *, start, end, as_of, session_close, calendar_n
                 raise ValueError("nonfinite score")
             ranked.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
                                currency=candidate.currency, momentum=score, close=bars[-1].close,
+                               source="MarketDataHub", quality_status="valid",
                                trend_50_200=factors["trend_50_200"],
                                close_above_sma200=factors["close_above_sma200"],
                                annualized_volatility_63d=factors["annualized_volatility_63d"],
@@ -56,8 +78,7 @@ def scan(connection, candidates, *, start, end, as_of, session_close, calendar_n
                                history_calendar=calendar_name,
                                research_candidate=score>0, paper_eligible=False))
         except ValueError as exc:
-            rejected.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
-                                 currency=candidate.currency, reason=str(exc)))
+            rejected.append(_rejection(candidate, exc))
     ranked.sort(key=lambda r:(-r["momentum"],-r["trend_50_200"],
                               r["annualized_volatility_63d"],-r["max_drawdown_252d"],
                               r["instrument_id"],r["provider"],r["currency"]))
@@ -83,7 +104,7 @@ def scan_observed(candidates, *, start, end, as_of):
                 raise ValueError("nonfinite momentum")
             ranked.append(dict(instrument_id=candidate.instrument_id,currency=candidate.currency,provider="yahoo",momentum=score,close=float(rows[-1]["close"]),research_candidate=score>0,paper_eligible=False))
         except (ValueError, URLError, KeyError) as exc:
-            rejected.append(dict(instrument_id=candidate.instrument_id,reason=str(exc)))
+            rejected.append(_rejection(candidate, exc, source="MarketDataHub research observations"))
     ranked.sort(key=lambda r:(-r["momentum"],r["instrument_id"]))
     return dict(ranked=ranked,rejected=rejected,source="MKD_MIXED_RESEARCH",paper_eligible=False)
 

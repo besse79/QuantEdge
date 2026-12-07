@@ -70,6 +70,21 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(report["ranked"], [])
         self.assertIn("unqualified", report["rejected"][0]["reason"])
 
+    @patch("quantedge.scanner.load_history", side_effect=ValueError(
+        "unqualified MKD history: quality_status=staged_unverified"))
+    def test_staged_data_is_excluded_with_provenance(self, load):
+        day = date(2025, 1, 2)
+        close = datetime(2025, 1, 2, 17, tzinfo=timezone.utc)
+        candidate = Candidate("00000000-0000-0000-0000-000000000001", "yahoo", "EUR")
+        report = scan(None, [candidate], start=day, end=day,
+                      as_of=close, session_close=close)
+        self.assertEqual(report["ranked"], [])
+        rejected = report["rejected"][0]
+        self.assertEqual(rejected["reason_code"], "data_quality")
+        self.assertEqual(rejected["quality_status"], "staged_unverified")
+        self.assertEqual(rejected["source"], "MarketDataHub")
+        load.assert_called_once()
+
     @patch("quantedge.calendar.exchange_sessions")
     def test_calendar_rejects_preclose_warmup_with_real_history_adapter(self, calendar):
         from quantedge.mkd_backtest import Session
