@@ -11,29 +11,31 @@ class LedgerTests(unittest.TestCase):
         event, instrument = uuid4(), uuid4()
         executed = datetime(2020, 1, 2, 16, tzinfo=timezone.utc)
         args = dict(event_id=event, instrument_id=instrument, side="BUY", quantity=1,
-                    price=10, fee=0, executed_at=executed, authorized=True)
+                    price=10, fee=0, executed_at=executed, authorized=True,
+                    provenance={"source":"MarketDataHub","provider":"yahoo","instrument_id":str(instrument),"currency":"EUR","quality_status":"valid","session_date":"2020-01-02","revision":1,"published_at":"2020-01-02T15:00:00+00:00","first_available_at":"2020-01-02T15:01:00+00:00"})
         cursor.fetchone.side_effect = [("quantedge_paper",), (500,), None, None, (0,)]
         self.assertEqual(record_simulated_trade(connection, **args), "recorded")
         insert = next(call for call in cursor.execute.call_args_list
                       if "INSERT INTO qe_paper_trade" in call.args[0])
-        self.assertEqual(insert.args[1][-1], executed)
+        self.assertEqual(insert.args[1][6], executed)
         cursor.fetchone.side_effect = [("quantedge_paper",), (490,),
-                                      (instrument, "BUY", 1, 10, 0, executed)]
+                                      (instrument, "BUY", 1, 10, 0, executed, 10, 0, 0, "valid", args["provenance"], "")]
         self.assertEqual(record_simulated_trade(connection, **args), "duplicate")
         cursor.fetchone.side_effect = [("quantedge_paper",), (490,),
-                                      (instrument, "BUY", 1, 10, 0, executed)]
+                                      (instrument, "BUY", 1, 10, 0, executed, 10, 0, 0, "valid", args["provenance"], "")]
         with self.assertRaisesRegex(ValueError, "conflicting event"):
             record_simulated_trade(connection, **dict(args, executed_at=executed + timedelta(hours=1)))
 
     def test_backdated_new_trade_rejected_before_holdings_or_writes(self):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
+        instrument=uuid4()
         cursor.fetchone.side_effect = [("quantedge_paper",), (500,), None, (1,)]
         with self.assertRaisesRegex(ValueError, "chronological order"):
-            record_simulated_trade(connection, event_id=uuid4(), instrument_id=uuid4(),
+            record_simulated_trade(connection, event_id=uuid4(), instrument_id=instrument,
                                    side="BUY", quantity=1, price=10, fee=0,
                                    executed_at=datetime(2020, 1, 2, tzinfo=timezone.utc),
-                                   authorized=True)
+                                   authorized=True,provenance={"source":"MarketDataHub","provider":"yahoo","instrument_id":str(instrument),"currency":"EUR","quality_status":"valid","session_date":"2020-01-02","revision":1,"published_at":"2020-01-02T00:00:00+00:00","first_available_at":"2020-01-02T00:00:00+00:00"})
         self.assertFalse(any("INSERT INTO qe_paper_trade" in call.args[0]
                              for call in cursor.execute.call_args_list))
         self.assertIsNotNone(connection.transaction.return_value.__exit__.call_args.args[0])
