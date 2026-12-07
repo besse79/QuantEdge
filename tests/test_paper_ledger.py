@@ -19,10 +19,10 @@ class LedgerTests(unittest.TestCase):
                       if "INSERT INTO qe_paper_trade" in call.args[0])
         self.assertEqual(insert.args[1][6], executed)
         cursor.fetchone.side_effect = [("quantedge_paper",), (490,),
-                                      (instrument, "BUY", 1, 10, 0, executed, 10, 0, 0, "valid", args["provenance"])]
+                                      (instrument, "BUY", 1, 10, 0, executed, 10, 0, 0, "valid", args["provenance"], "")]
         self.assertEqual(record_simulated_trade(connection, **args), "duplicate")
         cursor.fetchone.side_effect = [("quantedge_paper",), (490,),
-                                      (instrument, "BUY", 1, 10, 0, executed, 10, 0, 0, "valid", args["provenance"])]
+                                      (instrument, "BUY", 1, 10, 0, executed, 10, 0, 0, "valid", args["provenance"], "")]
         with self.assertRaisesRegex(ValueError, "conflicting event"):
             record_simulated_trade(connection, **dict(args, executed_at=executed + timedelta(hours=1)))
 
