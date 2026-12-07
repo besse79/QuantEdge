@@ -1,7 +1,7 @@
 """Read-only research API. No order placement or database mutations."""
 import os
 from dataclasses import asdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import UUID
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -68,21 +68,64 @@ def instruments():
         raise HTTPException(503, "MarketDataHub unavailable") from None
 
 class ScanRequest(BaseModel):
-    provider: str = Field(min_length=1, max_length=40)
+    mic: str = Field(pattern=r"^[A-Z0-9]{4}$")
+    start: date | None = None
+    end: date | None = None
+
+class PortfolioBacktestRequest(BaseModel):
     mic: str = Field(pattern=r"^[A-Z0-9]{4}$")
     start: date
     end: date
+    initial_cash: float = Field(default=500, gt=0, le=1000000, allow_inf_nan=False)
+    max_positions: int = Field(default=5, ge=1, le=50)
+    max_position_weight: float = Field(default=0.20, gt=0, le=1, allow_inf_nan=False)
+    fee_per_order: float = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
+    slippage_bps: int = Field(default=0, ge=0, le=10000)
+
+@app.post("/portfolio-backtest")
+def portfolio_backtest(request: PortfolioBacktestRequest):
+    """Fail closed until daily point-in-time universe snapshots are available."""
+    if (request.end > datetime.now(timezone.utc).date() or request.start >= request.end
+            or (request.end-request.start).days > 3653
+            or request.max_positions*request.max_position_weight > 1):
+        raise HTTPException(422,"Invalid portfolio backtest range or risk limits")
+    try:
+        sessions=exchange_sessions(request.mic,request.start,request.end)
+    except (ValueError, KeyError):
+        raise HTTPException(422,"Invalid exchange calendar or session range") from None
+    return {"status":"NO_GO","mode":"research_only","market":request.mic,
+            "start":request.start.isoformat(),"end":request.end.isoformat(),
+            "sessions_requested":len(sessions),"initial_cash_eur":request.initial_cash,
+            "parameters":{"max_positions":request.max_positions,
+                          "max_position_weight":request.max_position_weight,
+                          "fee_per_order_eur":request.fee_per_order,
+                          "slippage_bps":request.slippage_bps},
+            "reason_code":"dated_universe_snapshot_unavailable",
+            "detail":"MKD ne fournit pas à cette API les snapshots d'univers point-in-time requis pour un backtest multi-actifs sans biais de survivance.",
+            "signals_generated":False,"trades":None,"metrics":None,
+            "paper_eligible":False,"live_execution_authorized":False}
 
 @app.post("/scan")
-def daily_scan(request: ScanRequest, observed: bool = False):
-    from .scanner import Candidate, scan, scan_observed
+def daily_scan(request: ScanRequest):
+    from .scanner import Candidate, scan
     import psycopg
-    if not request.start <= request.end <= date.today() or (request.end-request.start).days > 1096:
+    now=datetime.now(timezone.utc)
+    if ((request.start is not None and request.end is not None and request.start>request.end)
+            or (request.end is not None and request.end>now.date())
+            or (request.start is not None and request.end is not None
+                and (request.end-request.start).days>1096)):
         raise HTTPException(422, "Invalid scan range")
     try:
-        session = exchange_sessions(request.mic, request.end, request.end)[0]
-        if session.cutoff > datetime.now(timezone.utc):
-            raise ValueError("session cutoff not reached")
+        calendar_rows=exchange_sessions(request.mic,now.date()-timedelta(days=14),now.date())
+        completed=[session for session in calendar_rows if session.cutoff<=now]
+        if not completed:
+            raise ValueError("no completed session is available yet")
+        session=next((x for x in completed if x.day==request.end),None) if request.end else completed[-1]
+        if session is None:
+            raise ValueError("requested date is not a completed exchange session")
+        start=request.start or session.day-timedelta(days=1096)
+        if start>session.day or (session.day-start).days>1096:
+            raise ValueError("invalid scan history range")
         with psycopg.connect(os.environ["MKD_DSN"], connect_timeout=5,
                              options="-c statement_timeout=15000") as connection:
             connection.read_only = True
@@ -92,15 +135,19 @@ def daily_scan(request: ScanRequest, observed: bool = False):
                     SELECT DISTINCT i.id, x.provider, x.currency
                     FROM public.instruments i JOIN public.instrument_identifiers x
                     ON x.instrument_id=i.id
-                    WHERE x.provider=%s AND x.mic=%s AND x.currency IN ('EUR','USD')
+                    WHERE x.provider='yahoo' AND x.mic=%s AND x.currency IN ('EUR','USD')
                       AND x.valid_from <= %s AND (x.valid_to IS NULL OR x.valid_to > %s)
                     ORDER BY i.id, x.provider, x.currency
-                """, (request.provider, request.mic, session.cutoff, session.cutoff))
+                """, (request.mic, session.cutoff, session.cutoff))
                 candidates = [Candidate(str(i), p, c) for i,p,c in cursor.fetchall()]
             if observed:
                 return scan_observed(candidates,start=request.start,end=request.end,as_of=datetime.now(timezone.utc))
-            return scan(connection, candidates, start=request.start, end=request.end,
+            report=scan(connection, candidates, start=start, end=session.day,
                         as_of=session.cutoff, session_close=session.closes_at)
+            report.update({"as_of":session.cutoff.isoformat(),"end":session.day.isoformat(),"market":request.mic,
+                           "scanner_mode":"MKD_QUALIFIED_ONLY",
+                           "paper_eligible":False})
+            return report
     except (ValueError, KeyError):
         raise HTTPException(422, "Invalid scan or unavailable session") from None
     except psycopg.Error:
