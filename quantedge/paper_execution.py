@@ -3,9 +3,13 @@ from datetime import date, datetime, timezone
 from .paper_ledger import record_simulated_trade
 from .calendar import exchange_sessions
 
-def execute_batch(connection, intents, fills, *, authorized=False):
+from decimal import Decimal, ROUND_HALF_EVEN
+
+def execute_batch(connection, intents, fills, *, authorized=False, slippage_bps=0):
     if authorized is not True:
         raise ValueError("PAPER execution disabled")
+    if type(slippage_bps) is not int or not 0 <= slippage_bps <= 10000:
+        raise ValueError("invalid simulated slippage")
     prepared=[]
     seen=set()
     instruments=set()
@@ -54,7 +58,12 @@ def execute_batch(connection, intents, fills, *, authorized=False):
             raise ValueError("invalid fill exchange calendar") from exc
         if fill.get("session")!=intent.get("execution_session") or not intent.get("execution_session"):
             raise ValueError("execution session mismatch")
-        prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=fill["price"],fee=fill["fee"],executed_at=execution,authorized=True))
+        reference=Decimal(str(fill.get("reference_price",fill["price"])))
+        factor=Decimal(1)+Decimal(slippage_bps)/Decimal(10000)*(1 if intent["side"]=="BUY" else -1)
+        price=(reference*factor).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
+        if price <= 0 or not isinstance(fill.get("provenance"),dict):
+            raise ValueError("qualified fill provenance required")
+        prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=price,reference_price=reference,slippage=abs(price-reference)*intent["quantity"],slippage_bps=slippage_bps,quality_status=fill["quality_status"],provenance=fill["provenance"],fee=fill["fee"],executed_at=execution,authorized=True))
     # Never use proceeds from a later close at an earlier close. At the same
     # instant, execute sales first so the rebalance can fund its purchases.
     prepared.sort(key=lambda trade: (trade["executed_at"], trade["side"] != "SELL"))

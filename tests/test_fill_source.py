@@ -10,8 +10,8 @@ class FillTests(unittest.TestCase):
         cutoff = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
         intent = dict(instrument_id="a", signal_at="2026-11-26T20:00:00+00:00",
                       session_close="2026-11-27T16:30:00+00:00", execution_session="2026-11-27")
-        cursor.fetchmany.return_value = [(10, "USD", "valid", cutoff, cutoff),
-                                         (11, "USD", "valid", cutoff, cutoff)]
+        cursor.fetchmany.return_value = [(10, "USD", "valid", cutoff, cutoff, 1),
+                                         (11, "USD", "valid", cutoff, cutoff, 2)]
         with self.assertRaisesRegex(ValueError, "ambiguous"):
             load_fill(c, intent, provider="test", fx_provider="test", as_of=cutoff)
         self.assertIn("WITH TIES", cursor.execute.call_args.args[0])
@@ -31,7 +31,7 @@ class FillTests(unittest.TestCase):
         cursor=c.cursor.return_value.__enter__.return_value
         t=datetime.fromisoformat("2026-11-27T18:00:00+00:00")
         intent=dict(instrument_id="a",signal_at="2026-11-26T20:00:00+00:00",session_close="2026-11-27T16:30:00+00:00",execution_session="2026-11-27")
-        cursor.fetchmany.return_value=[(10,"EUR","valid",t,t)]
+        cursor.fetchmany.return_value=[(10,"EUR","valid",t,t,1)]
         self.assertEqual(load_fill(c,intent,provider="test",fx_provider="test",as_of=t)["price"],"10.00000000")
         cursor.fetchmany.return_value=[]
         with self.assertRaises(ValueError):
@@ -52,7 +52,7 @@ class FillTests(unittest.TestCase):
         cutoff = datetime.fromisoformat("2026-11-27T18:00:00+00:00")
         intent = dict(instrument_id="a", signal_at="2026-11-26T20:00:00+00:00",
                       session_close="2026-11-27T16:30:00+00:00", execution_session="2026-11-27")
-        cursor.fetchmany.return_value = [(10, "USD", "valid", cutoff, cutoff)]
+        cursor.fetchmany.return_value = [(10, "USD", "valid", cutoff, cutoff, 1)]
         with self.assertRaisesRegex(ValueError, "currency mismatch"):
             load_fill(c, intent, provider="test", fx_provider="test", as_of=cutoff,
                       expected_currency="EUR")

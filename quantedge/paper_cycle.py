@@ -11,7 +11,7 @@ from .reallocation import rebalance
 from .paper_execution import execute_batch
 from .paper_ledger import snapshot
 
-def _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee):
+def _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee, slippage_bps=0):
     """Bind replay to the complete caller-supplied simulation inputs."""
     def encode(value):
         if isinstance(value, (date, datetime)):
@@ -22,7 +22,7 @@ def _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee):
 
     payload = {"report": report, "expected_ids": sorted(str(i) for i in expected_ids),
                "sessions": sessions, "as_of": as_of, "fx_provider": fx_provider,
-               "fee": fee}
+               "fee": fee, "slippage_bps": slippage_bps}
     try:
         data = json.dumps(payload, sort_keys=True, separators=(",", ":"),
                           allow_nan=False, default=encode).encode("utf-8")
@@ -32,7 +32,7 @@ def _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee):
 
 
 def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
-              universe_verified=False, authorized=False, fee=0):
+              universe_verified=False, authorized=False, fee=0, slippage_bps=0):
     if authorized is not True:
         raise ValueError("PAPER cycle disabled")
     expected_ids = tuple(expected_ids)
@@ -93,7 +93,7 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("invalid next-session exchange calendar") from exc
     day=next(iter(dates))
-    fingerprint = _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee)
+    fingerprint = _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee, slippage_bps)
     with paper.transaction():
         with paper.cursor() as c:
             c.execute("SELECT current_database()")
@@ -145,5 +145,5 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
             order["signal_at"]=sessions[order["instrument_id"]]["signal_at"]
             order["calendar"]=sessions[order["instrument_id"]]["calendar"]
             order["signal_session"]=next(r["signal_session"] for r in ranked if r["instrument_id"] == order["instrument_id"])
-        result=execute_batch(paper,orders,{o["event_id"]:fills[o["instrument_id"]] for o in orders},authorized=True)
+        result=execute_batch(paper,orders,{o["event_id"]:fills[o["instrument_id"]] for o in orders},authorized=True,slippage_bps=slippage_bps)
         return {"status":"recorded","orders":orders,"results":result}

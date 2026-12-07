@@ -2,6 +2,8 @@
 from decimal import Decimal
 from datetime import datetime, timezone
 from uuid import UUID
+import hashlib
+import json
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS qe_paper_account (
@@ -15,7 +17,29 @@ CREATE TABLE IF NOT EXISTS qe_paper_trade (
  quantity bigint NOT NULL CHECK(quantity>0),
  price numeric(24,8) NOT NULL CHECK(price>0),
  fee numeric(24,8) NOT NULL CHECK(fee>=0),
- executed_at timestamptz NOT NULL
+ executed_at timestamptz NOT NULL,
+ reference_price numeric(24,8) NOT NULL CHECK(reference_price>0),
+ slippage numeric(24,8) NOT NULL CHECK(slippage>=0),
+ slippage_bps integer NOT NULL CHECK(slippage_bps>=0),
+ quality_status text NOT NULL CHECK(quality_status IN ('valid','legacy_unverified')),
+ provenance jsonb NOT NULL
+);
+ALTER TABLE qe_paper_trade ADD COLUMN IF NOT EXISTS reference_price numeric(24,8);
+ALTER TABLE qe_paper_trade ADD COLUMN IF NOT EXISTS slippage numeric(24,8) NOT NULL DEFAULT 0;
+ALTER TABLE qe_paper_trade ADD COLUMN IF NOT EXISTS slippage_bps integer NOT NULL DEFAULT 0;
+ALTER TABLE qe_paper_trade ADD COLUMN IF NOT EXISTS quality_status text NOT NULL DEFAULT 'legacy_unverified';
+ALTER TABLE qe_paper_trade ADD COLUMN IF NOT EXISTS provenance jsonb NOT NULL DEFAULT '{"status":"not_recorded_before_provenance_schema"}'::jsonb;
+UPDATE qe_paper_trade SET reference_price=price WHERE reference_price IS NULL;
+ALTER TABLE qe_paper_trade ALTER COLUMN reference_price SET NOT NULL;
+CREATE TABLE IF NOT EXISTS qe_paper_mark (
+ mark_date date PRIMARY KEY,
+ input_fingerprint text NOT NULL,
+ cash numeric(24,8) NOT NULL CHECK(cash>=0),
+ equity numeric(24,8) NOT NULL CHECK(equity>=0),
+ positions jsonb NOT NULL,
+ quality_status text NOT NULL CHECK(quality_status='valid'),
+ provenance jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 INSERT INTO qe_paper_account(id,cash) VALUES(1,500) ON CONFLICT DO NOTHING;
 """
@@ -63,7 +87,9 @@ def calculate_cash(cash, held, side, quantity, price, fee):
     return result
 
 def record_simulated_trade(connection, *, event_id, instrument_id, side, quantity,
-                           price, fee, executed_at, authorized=False):
+                           price, fee, executed_at, authorized=False,
+                           reference_price=None, slippage=0, slippage_bps=0,
+                           quality_status="valid", provenance=None):
     """Atomic caller-owned transaction, for explicitly authorized PAPER tests."""
     if authorized is not True:
         raise ValueError("PAPER execution not authorized")
@@ -72,9 +98,36 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
         raise ValueError("invalid simulated execution time")
     event_id, instrument_id = UUID(str(event_id)), UUID(str(instrument_id))
     price, fee = Decimal(str(price)), Decimal(str(fee))
+    reference_price = Decimal(str(price if reference_price is None else reference_price))
+    slippage = Decimal(str(slippage))
+    if type(slippage_bps) is not int or slippage_bps < 0:
+        raise ValueError("invalid slippage")
+    if quality_status != "valid" or not isinstance(provenance, dict):
+        raise ValueError("qualified provenance required for persistent PAPER trade")
+    required = ("source", "provider", "instrument_id", "currency", "quality_status",
+                "session_date", "revision", "published_at", "first_available_at")
+    if any(key not in provenance for key in required):
+        raise ValueError("incomplete transaction provenance")
+    try:
+        published = datetime.fromisoformat(str(provenance["published_at"]))
+        available = datetime.fromisoformat(str(provenance["first_available_at"]))
+        provenance_id = UUID(str(provenance["instrument_id"]))
+        provenance_session = str(provenance["session_date"])
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid transaction provenance") from exc
+    if (provenance["source"] != "MarketDataHub"
+            or provenance["quality_status"] != "valid"
+            or provenance["currency"] not in ("EUR", "USD")
+            or provenance_id != instrument_id
+            or type(provenance["revision"]) is not int or provenance["revision"] < 0
+            or published.utcoffset() is None or available.utcoffset() is None
+            or not published <= available
+            or provenance_session != executed_at.date().isoformat()):
+        raise ValueError("invalid transaction provenance")
     if type(quantity) is not int or quantity<=0 or side not in ("BUY","SELL"):
         raise ValueError("invalid trade")
-    if any(not v.is_finite() or v != v.quantize(Decimal("0.00000001")) for v in (price,fee)):
+    if any(not v.is_finite() or v != v.quantize(Decimal("0.00000001"))
+           for v in (price,fee,reference_price,slippage)):
         raise ValueError("invalid monetary precision")
     with connection.transaction():
         with connection.cursor() as cursor:
@@ -85,10 +138,13 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
             row=cursor.fetchone()
             if row is None:
                 raise ValueError("PAPER account not initialized")
-            cursor.execute("SELECT instrument_id,side,quantity,price,fee,executed_at FROM qe_paper_trade WHERE event_id=%s",(event_id,))
+            cursor.execute("""SELECT instrument_id,side,quantity,price,fee,executed_at,
+                              reference_price,slippage,slippage_bps,quality_status,provenance
+                              FROM qe_paper_trade WHERE event_id=%s""",(event_id,))
             existing=cursor.fetchone()
             if existing is not None:
-                if tuple(existing)!=(instrument_id,side,quantity,price,fee,executed_at):
+                if tuple(existing)!=(instrument_id,side,quantity,price,fee,executed_at,
+                                     reference_price,slippage,slippage_bps,quality_status,provenance):
                     raise ValueError("conflicting event id")
                 return "duplicate"
             # The account and holdings represent the latest committed state.
@@ -99,6 +155,77 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
             cursor.execute("SELECT COALESCE(SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END),0) FROM qe_paper_trade WHERE instrument_id=%s",(instrument_id,))
             held=int(cursor.fetchone()[0])
             balance=calculate_cash(row[0],held,side,quantity,price,fee)
-            cursor.execute("INSERT INTO qe_paper_trade(event_id,instrument_id,side,quantity,price,fee,executed_at) VALUES(%s,%s,%s,%s,%s,%s,%s)",(event_id,instrument_id,side,quantity,price,fee,executed_at))
+            cursor.execute("""INSERT INTO qe_paper_trade
+                (event_id,instrument_id,side,quantity,price,fee,executed_at,
+                 reference_price,slippage,slippage_bps,quality_status,provenance)
+                VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                (event_id,instrument_id,side,quantity,price,fee,executed_at,
+                 reference_price,slippage,slippage_bps,quality_status,
+                 json.dumps(provenance,sort_keys=True,separators=(",",":"))))
             cursor.execute("UPDATE qe_paper_account SET cash=%s WHERE id=1",(balance,))
             return "recorded"
+
+
+def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
+                quality_status="valid"):
+    """Persist an idempotent, complete EUR mark for the current long-only holdings."""
+    from datetime import date
+    if (type(mark_date) is not date or not isinstance(as_of, datetime)
+            or as_of.utcoffset() is None or as_of > datetime.now(timezone.utc)
+            or quality_status != "valid" or not isinstance(provenance, dict)):
+        raise ValueError("qualified mark data required")
+    if not isinstance(prices_eur, dict) or not isinstance(provenance, dict):
+        raise ValueError("complete mark prices and provenance required")
+    price_map = {str(UUID(str(key))): Decimal(str(value)) for key,value in prices_eur.items()}
+    if any(not value.is_finite() or value <= 0 for value in price_map.values()):
+        raise ValueError("invalid mark price")
+    for instrument, item in provenance.items():
+        if (instrument not in price_map or item.get("source") != "MarketDataHub"
+                or item.get("quality_status") != "valid"
+                or item.get("instrument_id") != instrument
+                or item.get("session_date") != mark_date.isoformat()
+                or item.get("currency") not in ("EUR", "USD")):
+            raise ValueError("invalid mark provenance")
+    with connection.transaction():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_database()")
+            if cursor.fetchone()[0] != "quantedge_paper":
+                raise ValueError("isolated PAPER database required")
+            cursor.execute("SELECT cash FROM qe_paper_account WHERE id=1 FOR UPDATE")
+            row=cursor.fetchone()
+            if row is None:
+                raise ValueError("PAPER account not initialized")
+            cursor.execute("""
+                SELECT instrument_id,
+                       SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END)
+                FROM qe_paper_trade GROUP BY instrument_id
+                HAVING SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END)<>0
+            """)
+            held={str(i):int(q) for i,q in cursor.fetchall()}
+            if set(held) != set(price_map) or set(held) != set(provenance):
+                raise ValueError("incomplete portfolio mark")
+            cash=Decimal(str(row[0]))
+            positions=[{"instrument_id":key,"quantity":held[key],
+                        "price_eur":str(price_map[key]),
+                        "value_eur":str(price_map[key]*held[key])}
+                       for key in sorted(held)]
+            equity=cash+sum((price_map[key]*held[key] for key in held),Decimal(0))
+            payload={"mark_date":mark_date.isoformat(),"as_of":as_of.isoformat(),
+                     "cash":str(cash),"equity":str(equity),"positions":positions,
+                     "quality_status":quality_status,"provenance":provenance}
+            fingerprint=hashlib.sha256(json.dumps(payload,sort_keys=True,separators=(",",":")).encode()).hexdigest()
+            cursor.execute("SELECT input_fingerprint FROM qe_paper_mark WHERE mark_date=%s",(mark_date,))
+            existing=cursor.fetchone()
+            if existing is not None:
+                if existing[0] != fingerprint:
+                    raise ValueError("conflicting portfolio mark")
+                return {"status":"duplicate","cash":str(cash),"equity":str(equity),
+                        "positions":positions,"quality_status":quality_status}
+            cursor.execute("""INSERT INTO qe_paper_mark
+                (mark_date,input_fingerprint,cash,equity,positions,quality_status,provenance)
+                VALUES(%s,%s,%s,%s,%s,%s,%s)""",
+                (mark_date,fingerprint,cash,equity,
+                 json.dumps(positions,sort_keys=True,separators=(",",":")),
+                 quality_status,json.dumps(provenance,sort_keys=True,separators=(",",":"))))
+            return {"status":"recorded","cash":str(cash),"equity":str(equity),
+                    "positions":positions,"quality_status":quality_status}
