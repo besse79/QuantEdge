@@ -85,6 +85,17 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(rejected["source"], "MarketDataHub")
         load.assert_called_once()
 
+    @patch("quantedge.scanner.load_history", side_effect=ValueError("insufficient or duplicate history"))
+    def test_short_history_has_distinct_exclusion_category(self, load):
+        day = date(2025, 1, 2)
+        close = datetime(2025, 1, 2, 17, tzinfo=timezone.utc)
+        candidate = Candidate("00000000-0000-0000-0000-000000000001", "yahoo", "USD")
+        report = scan(None, [candidate], start=day, end=day,
+                      as_of=close, session_close=close)
+        self.assertEqual(report["rejected"][0]["reason_code"], "history_insufficient")
+        self.assertIsNone(report["rejected"][0]["quality_status"])
+        load.assert_called_once()
+
     @patch("quantedge.calendar.exchange_sessions")
     def test_calendar_rejects_preclose_warmup_with_real_history_adapter(self, calendar):
         from quantedge.mkd_backtest import Session

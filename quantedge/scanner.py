@@ -22,6 +22,8 @@ def _rejection(candidate, reason, *, source="MarketDataHub"):
         category = "data_quality"
     elif "incomplete" in text or "missing" in text:
         category = "history_incomplete"
+    elif "insufficient" in text:
+        category = "history_insufficient"
     elif "no qualified history" in text:
         category = "no_qualified_history"
     elif "invalid" in text or "duplicate" in text:
