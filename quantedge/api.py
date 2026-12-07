@@ -140,8 +140,6 @@ def daily_scan(request: ScanRequest):
                     ORDER BY i.id, x.provider, x.currency
                 """, (request.mic, session.cutoff, session.cutoff))
                 candidates = [Candidate(str(i), p, c) for i,p,c in cursor.fetchall()]
-            if observed:
-                return scan_observed(candidates,start=request.start,end=request.end,as_of=datetime.now(timezone.utc))
             report=scan(connection, candidates, start=start, end=session.day,
                         as_of=session.cutoff, session_close=session.closes_at)
             report.update({"as_of":session.cutoff.isoformat(),"end":session.day.isoformat(),"market":request.mic,
