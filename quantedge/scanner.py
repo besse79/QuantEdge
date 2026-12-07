@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from math import isfinite
 from datetime import date, datetime
 from .mkd_history import load_history
-from .factors import Observation, momentum_score
+from .factors import Observation, factor_snapshot, momentum_score
 
 @dataclass(frozen=True)
 class Candidate:
@@ -40,11 +40,17 @@ def scan(connection, candidates, *, start, end, as_of, session_close, calendar_n
                 raise ValueError("missing latest session")
             if session_closes is not None and {bar.day for bar in bars} != set(session_closes):
                 raise ValueError("incomplete qualified calendar history")
-            score = momentum_score([Observation(b.day.isoformat(), b.close) for b in bars], end.isoformat())["momentum_12_1"]
+            history = [Observation(b.day.isoformat(), b.close) for b in bars]
+            factors = factor_snapshot(history, end.isoformat())
+            score = factors["momentum_12_1"]
             if not isfinite(score):
                 raise ValueError("nonfinite score")
             ranked.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
                                currency=candidate.currency, momentum=score, close=bars[-1].close,
+                               trend_50_200=factors["trend_50_200"],
+                               close_above_sma200=factors["close_above_sma200"],
+                               annualized_volatility_63d=factors["annualized_volatility_63d"],
+                               max_drawdown_252d=factors["max_drawdown_252d"],
                                signal_session=end.isoformat(), signal_at=as_of.isoformat(),
                                signal_close=session_close.isoformat(),
                                history_calendar=calendar_name,
@@ -52,7 +58,9 @@ def scan(connection, candidates, *, start, end, as_of, session_close, calendar_n
         except ValueError as exc:
             rejected.append(dict(instrument_id=candidate.instrument_id, provider=candidate.provider,
                                  currency=candidate.currency, reason=str(exc)))
-    ranked.sort(key=lambda r:(-r["momentum"],r["instrument_id"],r["provider"],r["currency"]))
+    ranked.sort(key=lambda r:(-r["momentum"],-r["trend_50_200"],
+                              r["annualized_volatility_63d"],-r["max_drawdown_252d"],
+                              r["instrument_id"],r["provider"],r["currency"]))
     return {"ranked":ranked,"rejected":rejected,"unique_candidates":len(seen),
             "source":"MKD_QUALIFIED_HISTORY",
             "paper_eligible":False}
@@ -87,6 +95,9 @@ def merge_qualified_reports(reports):
             raise ValueError("qualified history report required")
         combined["ranked"].extend(report["ranked"])
         combined["rejected"].extend(report["rejected"])
-    combined["ranked"].sort(key=lambda row: (-row["momentum"], row["instrument_id"],
-                                           row["provider"], row["currency"]))
+    combined["ranked"].sort(key=lambda row: (
+        -row["momentum"], -row.get("trend_50_200", float("-inf")),
+        row.get("annualized_volatility_63d", float("inf")),
+        -row.get("max_drawdown_252d", 0), row["instrument_id"],
+        row.get("provider", ""), row.get("currency", "")))
     return combined

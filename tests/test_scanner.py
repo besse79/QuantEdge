@@ -5,10 +5,17 @@ from quantedge.backtest import Bar
 from quantedge.scanner import Candidate, scan
 
 class ScannerTests(unittest.TestCase):
-    @patch("quantedge.scanner.momentum_score", return_value={"momentum_12_1": 0.1})
+    @patch("quantedge.scanner.factor_snapshot", return_value={
+        "momentum_12_1": 0.1,
+        "trend_50_200": 0.02,
+        "close_above_sma200": True,
+        "annualized_volatility_63d": 0.15,
+        "max_drawdown_252d": -0.1,
+        "paper_eligible": False,
+    })
     @patch("quantedge.scanner.load_history")
     @patch("quantedge.calendar.exchange_sessions")
-    def test_calendar_requires_complete_history(self, calendar, load, score):
+    def test_calendar_requires_complete_history(self, calendar, load, factors):
         from quantedge.mkd_backtest import Session
         days = [date(2025, 1, 2), date(2025, 1, 3)]
         def make_session(day):
@@ -22,7 +29,7 @@ class ScannerTests(unittest.TestCase):
         load.return_value = (Bar(days[1], 10, 11),)
         report = scan(None, [candidate], **kwargs)
         self.assertIn("incomplete", report["rejected"][0]["reason"])
-        score.assert_not_called()
+        factors.assert_not_called()
         load.return_value = tuple(Bar(day, 10, 11) for day in days)
         report = scan(None, [candidate], **kwargs)
         self.assertEqual(report["ranked"][0]["history_calendar"], "XPAR")
@@ -45,6 +52,9 @@ class ScannerTests(unittest.TestCase):
         self.assertTrue(all(row["signal_session"] == end.isoformat() and
                             row["signal_at"] == "2026-01-01T00:00:00+00:00"
                             for row in result["ranked"]))
+        self.assertIn("trend_50_200", result["ranked"][0])
+        self.assertIn("annualized_volatility_63d", result["ranked"][0])
+        self.assertIn("max_drawdown_252d", result["ranked"][0])
 
     def test_preclose_bar_is_rejected_by_real_history_adapter(self):
         day = date(2025, 1, 2)
