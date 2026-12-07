@@ -25,8 +25,16 @@ def execute_batch(connection, intents, fills, *, authorized=False, slippage_bps=
             raise ValueError("duplicate instrument in batch")
         instruments.add(instrument)
         fill=fills[event]
-        if fill.get("quality_status")!="valid" or fill.get("currency")!="EUR":
-            raise ValueError("qualified EUR fill required")
+        quality=fill.get("quality_status")
+        if quality not in ("valid","staged_unverified") or fill.get("currency")!="EUR":
+            raise ValueError("eligible EUR fill required")
+        warning=""
+        if quality == "staged_unverified":
+            checks=("paper_simulation_allowed","calendar_complete","non_future","non_stale","conflict_free")
+            if (any(fill.get(name) is not True for name in checks)
+                    or "staged_unverified" not in str(fill.get("simulation_warning",""))):
+                raise ValueError("staged fill failed PAPER simulation safeguards")
+            warning=str(fill["simulation_warning"])
         if fill["instrument_id"]!=intent["instrument_id"]:
             raise ValueError("instrument mismatch")
         signal, execution, available=(datetime.fromisoformat(fill[k]) for k in ("signal_at","executed_at","available_at"))
@@ -44,6 +52,8 @@ def execute_batch(connection, intents, fills, *, authorized=False, slippage_bps=
                 or signal.astimezone(execution.tzinfo).date() >= session
                 or not signal < execution <= available <= now):
             raise ValueError("invalid fill chronology")
+        if quality == "staged_unverified" and available > execution:
+            raise ValueError("staged fill was unavailable at simulated execution")
         # Apply the cycle's exchange-session rules to direct callers as well.
         try:
             signal_day = date.fromisoformat(str(intent["signal_session"]))
@@ -61,9 +71,13 @@ def execute_batch(connection, intents, fills, *, authorized=False, slippage_bps=
         reference=Decimal(str(fill.get("reference_price",fill["price"])))
         factor=Decimal(1)+Decimal(slippage_bps)/Decimal(10000)*(1 if intent["side"]=="BUY" else -1)
         price=(reference*factor).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
-        if price <= 0 or not isinstance(fill.get("provenance"),dict):
+        if (price <= 0 or not isinstance(fill.get("provenance"),dict)
+                or fill["provenance"].get("quality_status") != quality):
             raise ValueError("qualified fill provenance required")
-        prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=price,reference_price=reference,slippage=abs(price-reference)*intent["quantity"],slippage_bps=slippage_bps,quality_status=fill["quality_status"],provenance=fill["provenance"],fee=fill["fee"],executed_at=execution,authorized=True))
+        provenance=dict(fill["provenance"])
+        if quality == "staged_unverified":
+            provenance.update(paper_simulation_only=True,simulation_warning=warning)
+        prepared.append(dict(event_id=event,instrument_id=intent["instrument_id"],side=intent["side"],quantity=intent["quantity"],price=price,reference_price=reference,slippage=abs(price-reference)*intent["quantity"],slippage_bps=slippage_bps,quality_status=quality,provenance=provenance,sim_only=quality=="staged_unverified",simulation_warning=warning,fee=fill["fee"],executed_at=execution,authorized=True))
     # Never use proceeds from a later close at an earlier close. At the same
     # instant, execute sales first so the rebalance can fund its purchases.
     prepared.sort(key=lambda trade: (trade["executed_at"], trade["side"] != "SELL"))
