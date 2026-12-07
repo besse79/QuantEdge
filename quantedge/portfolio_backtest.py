@@ -153,6 +153,9 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
             raise ValueError("signal snapshot is not available between close and next open")
         if set(snap.scores)-set(indexed) or any(isinstance(v,bool) or not isinstance(v,(int,float)) or not isfinite(v) for v in snap.scores.values()):
             raise ValueError("invalid cross-sectional signal scores")
+        if any(indexed[iid][snap.day].first_available_at>snap.published_at
+               or indexed[iid][snap.day].published_at>snap.published_at for iid in indexed):
+            raise ValueError("signal uses bars unavailable at its information cutoff")
         signal_map[snap.day] = snap
 
     def eur(value, row):
@@ -171,6 +174,9 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                 latest_signal_day = previous
                 active_targets = tuple(iid for iid, score in sorted(snap.scores.items(), key=lambda kv:(-kv[1],kv[0]))
                                         if score > 0)[:max_positions]
+                # Sizing is fixed from the previous close, before next-open prices
+                # or proceeds are known.
+                signal_equity=Decimal(str(snapshots[-1].equity_eur))
                 # Sell first at this session's open; no proceeds from a future close.
                 for iid in sorted(set(holdings)-set(active_targets)):
                     row=indexed[iid][day]
@@ -180,7 +186,6 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                     cash += fill*qty-fee
                     realized.append(fill*qty-fee-entry_cost.pop(iid)*qty)
                     trades.append(PortfolioTrade(day,row.open_at,iid,"SELL",qty,float(reference),float(fill),float(fee),float((reference-fill)*qty),previous))
-                signal_equity = cash + sum(eur(indexed[iid][previous].close,row)*qty for iid,qty in holdings.items() for row in (indexed[iid][previous],))
                 for iid in active_targets:
                     if iid in holdings:
                         continue
@@ -223,7 +228,18 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
     if benchmark_eur is not None:
         if not isinstance(benchmark_eur,dict) or set(benchmark_eur)!=set(dates):
             raise ValueError("benchmark must cover the exact shared session set")
-        benchmark_values=[Decimal(str(v)) for v in (benchmark_eur[d] for d in dates)]
+        benchmark_values=[]
+        for day in dates:
+            row=benchmark_eur[day]
+            if (not isinstance(row,PortfolioBar) or row.day!=day or row.source!="MarketDataHub"
+                    or not row.session_complete or row.quality_status not in ("valid","staged_unverified")
+                    or (row.quality_status=="staged_unverified" and not allow_staged_simulation)
+                    or row.currency not in ("EUR","USD") or row.fx_source!="MarketDataHub"
+                    or row.fx_quality_status not in ("valid","staged_unverified")
+                    or (row.fx_quality_status=="staged_unverified" and not allow_staged_simulation)
+                    or row.first_available_at>as_of or row.fx_first_available_at>as_of):
+                raise ValueError("benchmark lacks eligible MKD provenance")
+            benchmark_values.append(eur(row.close,row))
         if any(not v.is_finite() or v<=0 for v in benchmark_values):
             raise ValueError("invalid benchmark series")
         metrics["benchmark_return"] = float(benchmark_values[-1]/benchmark_values[0]-1)

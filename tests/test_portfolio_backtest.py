@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timezone
 
 from quantedge.portfolio_backtest import PortfolioBar, SignalSnapshot, run_portfolio_backtest
@@ -28,7 +29,8 @@ class PortfolioBacktestTests(unittest.TestCase):
         signals=(SignalSnapshot(date(2026,1,2),datetime.fromisoformat("2026-01-02T17:30:00+00:00"),{"A":0.25,"B":-0.1}),
                  SignalSnapshot(date(2026,1,5),datetime.fromisoformat("2026-01-05T17:30:00+00:00"),{"A":-0.1,"B":-0.2}))
         result=run_portfolio_backtest(bars,signals,as_of=datetime.fromisoformat("2026-01-07T00:00:00+00:00"),
-            fee_per_order=1,slippage_bps=100,benchmark_eur={date(2026,1,2):100,date(2026,1,5):101,date(2026,1,6):102})
+            fee_per_order=1,slippage_bps=100,
+            benchmark_eur={bar.day:bar for bar in rows("SPY",[100,101,102],[100,101,102])})
         self.assertEqual([(t.side,t.day,t.quantity) for t in result["trades"]],
                          [("BUY",date(2026,1,5),9),("SELL",date(2026,1,6),9)])
         self.assertEqual(result["trades"][0].price_eur,10.1)
@@ -52,6 +54,15 @@ class PortfolioBacktestTests(unittest.TestCase):
             run_portfolio_backtest(bars,(),**args)
         result=run_portfolio_backtest(bars,(),allow_staged_simulation=True,**args)
         self.assertIn("staged_unverified",result["data_warning"])
+
+    def test_signal_cannot_use_bar_published_after_signal_cutoff(self):
+        history=rows("A",[10]*3,[10]*3)
+        history[0]=replace(history[0],published_at=datetime.fromisoformat("2026-01-02T18:00:00+00:00"),
+                           first_available_at=datetime.fromisoformat("2026-01-02T18:00:00+00:00"))
+        bars={"A":history}
+        late=SignalSnapshot(date(2026,1,2),datetime.fromisoformat("2026-01-02T17:30:00+00:00"),{"A":1})
+        with self.assertRaisesRegex(ValueError,"unavailable at its information cutoff"):
+            run_portfolio_backtest(bars,(late,),as_of=datetime.fromisoformat("2026-01-07T00:00:00+00:00"))
 
 
 if __name__ == "__main__":
