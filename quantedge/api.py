@@ -72,6 +72,39 @@ class ScanRequest(BaseModel):
     start: date | None = None
     end: date | None = None
 
+class PortfolioBacktestRequest(BaseModel):
+    mic: str = Field(pattern=r"^[A-Z0-9]{4}$")
+    start: date
+    end: date
+    initial_cash: float = Field(default=500, gt=0, le=1000000, allow_inf_nan=False)
+    max_positions: int = Field(default=5, ge=1, le=50)
+    max_position_weight: float = Field(default=0.20, gt=0, le=1, allow_inf_nan=False)
+    fee_per_order: float = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
+    slippage_bps: int = Field(default=0, ge=0, le=10000)
+
+@app.post("/portfolio-backtest")
+def portfolio_backtest(request: PortfolioBacktestRequest):
+    """Fail closed until daily point-in-time universe snapshots are available."""
+    if (request.end > datetime.now(timezone.utc).date() or request.start >= request.end
+            or (request.end-request.start).days > 3653
+            or request.max_positions*request.max_position_weight > 1):
+        raise HTTPException(422,"Invalid portfolio backtest range or risk limits")
+    try:
+        sessions=exchange_sessions(request.mic,request.start,request.end)
+    except (ValueError, KeyError):
+        raise HTTPException(422,"Invalid exchange calendar or session range") from None
+    return {"status":"NO_GO","mode":"research_only","market":request.mic,
+            "start":request.start.isoformat(),"end":request.end.isoformat(),
+            "sessions_requested":len(sessions),"initial_cash_eur":request.initial_cash,
+            "parameters":{"max_positions":request.max_positions,
+                          "max_position_weight":request.max_position_weight,
+                          "fee_per_order_eur":request.fee_per_order,
+                          "slippage_bps":request.slippage_bps},
+            "reason_code":"dated_universe_snapshot_unavailable",
+            "detail":"MKD ne fournit pas à cette API les snapshots d'univers point-in-time requis pour un backtest multi-actifs sans biais de survivance.",
+            "signals_generated":False,"trades":None,"metrics":None,
+            "paper_eligible":False,"live_execution_authorized":False}
+
 @app.post("/scan")
 def daily_scan(request: ScanRequest):
     from .scanner import Candidate, scan
