@@ -7,13 +7,37 @@ listings. It accepts dated constituent snapshots only from an operator-provision
 registry, configured with `QE_UNIVERSE_SNAPSHOT_DIR` and `QE_UNIVERSE_APPROVALS`.
 For each exchange session, the snapshot file is
 `<snapshot-dir>/<MIC>/<YYYY-MM-DD>.json`; the approvals file maps each MIC and
-session date to the SHA-256 of those exact file bytes. A snapshot contains
-`schema_version: 1`, `as_of`, `mic`, an HTTPS `source_url`, `source_sha256` of the
-original free-source export, and a non-empty `members` array of
+session date to the SHA-256 of those exact file bytes plus approver and approval
+timestamp. A snapshot contains
+`schema_version: 1`, `as_of`, `mic`, source provenance (either HTTPS export metadata
+or MKD capture metadata and its canonical row digest), and a non-empty `members` array of
 `instrument_id`, `symbol`, `mic`, and `currency` (EUR or USD). Every requested
 exchange session must have a pinned snapshot. The approval registry must be
 maintained outside the application release with write access restricted to the
 review/approval process; a JSON self-assertion is not approval.
+
+New MKD universe observations can be captured with
+`python -m quantedge.universe_capture capture --mic XNAS` (repeat per MIC), using
+`MKD_DSN`, `QE_UNIVERSE_SNAPSHOT_DIR`, and `QE_UNIVERSE_APPROVALS`. The command
+opens MKD in a read-only repeatable-read transaction and accepts only the latest
+session whose exchange close and 120-minute publication cutoff have passed on the
+current local exchange date. It has no historical-date argument, so missed past
+sessions cannot be backfilled. The first snapshot for a session is immutable;
+repeats with the same member set return its original hash, while a changed set
+fails without replacing it. The capture records the observed timestamp, session
+close/cutoff, MKD relations and a digest of the canonical result rows.
+
+An operator approves a capture separately with
+`python -m quantedge.universe_capture approve --mic XNAS --day YYYY-MM-DD --sha256 <captured-hash> --approver <reviewer>`.
+The explicit registry record stores that exact digest, approver and approval time;
+the approval cannot predate the captured session cutoff. No capture automatically
+approves its result or writes to the PAPER ledger.
+
+MKD captures represent `MKD_ACTIVE_LISTINGS` observed for a MIC and EUR/USD at each
+future daily capture. They do not certify index constituents, and they contain no
+pre-capture history. Even after enough daily snapshots accrue, the backtest remains
+NO GO until as-known MKD bars/FX and historical signal replay are connected and
+validated for the same sessions.
 
 These snapshots are a required input, not a certificate of complete exchange
 history. The operator must independently verify provider coverage and constituent
