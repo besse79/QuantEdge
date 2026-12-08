@@ -1,0 +1,10 @@
+[Unit]
+Description=Run QuantEdge research scan after the MKD daily collection window
+
+[Timer]
+OnCalendar=Tue..Sat *-*-* 13:05:00 UTC
+Persistent=true
+Unit=quantedge-research-scan@%i.service
+
+[Install]
+WantedBy=timers.target

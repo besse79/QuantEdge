@@ -1,0 +1,20 @@
+[Unit]
+Description=QuantEdge read-only daily scan after successful MKD cycle
+Requires=quantedge-preview-api.service
+After=network.target quantedge-preview-api.service
+
+[Service]
+Type=oneshot
+UMask=0077
+Environment=QE_API_BASE=http://127.0.0.1:8012
+Environment=QE_ENABLE_PAPER=0
+Environment=QE_MKD_EVIDENCE_DIR=%h/market-data-hub/evidence
+Environment=QE_MKD_LOCK_FILE=%h/market-data-hub/evidence/daily-eod.lock
+Environment=QE_MKD_TIMER_UNIT=mkd-daily-eod.timer
+Environment=QE_MKD_SERVICE_UNIT=mkd-daily-eod.service
+Environment=QE_MKD_WAIT_SECONDS=5400
+Environment=QE_MKD_POLL_SECONDS=15
+Environment=QE_SCAN_STATE_DIR=%h/.local/state/quantedge-daily-scan
+WorkingDirectory=%h/quantedge-preview/releases/%i
+ExecStart=%h/quantedge-preview/releases/%i/.venv/bin/python -m scripts.scheduled_scanner
+TimeoutStartSec=100min
