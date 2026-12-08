@@ -1,16 +1,80 @@
 import unittest
 import os
+import json
+import tempfile
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from quantedge.api import app, daily_scan, ScanRequest
+from quantedge.api import app, daily_scan, ScanRequest, read_scheduled_scan_status, scheduled_scan_status
 from quantedge.api import PortfolioBacktestRequest, portfolio_backtest
+
 
 class APITests(unittest.TestCase):
     def test_health(self):
         self.assertEqual(TestClient(app).get("/health").json()["mode"], "research_only")
+
+    def test_scheduled_scan_status_summarizes_private_state_without_raw_rows(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state_dir = Path(temporary)
+            state_dir.chmod(0o700)
+            path = state_dir / "2026-12-08.json"
+            path.write_text(json.dumps({
+                "date_utc": "2026-12-08", "status": "success",
+                "started_at": "2026-12-08T18:51:35+00:00",
+                "finished_at": "2026-12-08T18:51:38+00:00",
+                "mkd_report": {"sha256": "a" * 64},
+                "markets": [{"mic": "XNAS", "unique_candidates": 159,
+                    "ranked_count": 0, "rejected_count": 159,
+                    "rejection_reasons": {"data_quality": 159},
+                    "quality_statuses": ["staged_unverified"], "end": "2026-12-08"}],
+                "paper_calls": 0, "ledger_writes": 0,
+                "execution_authorized": False,
+                "scan_reports": {"XNAS": {"rejected": [{"instrument_id": "raw-id"}]}},
+            }), encoding="utf-8")
+            path.chmod(0o600)
+            body = read_scheduled_scan_status(state_dir)
+        self.assertEqual(body["status"], "success")
+        self.assertEqual(body["markets"][0]["rejection_reasons"], {"data_quality": 159})
+        self.assertEqual(body["markets"][0]["quality_statuses"], ["staged_unverified"])
+        self.assertFalse(body["execution_authorized"])
+        self.assertNotIn("scan_reports", body)
+
+    def test_scheduled_scan_status_reports_no_run_and_rejects_bad_permissions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state_dir = Path(temporary)
+            state_dir.chmod(0o700)
+            self.assertEqual(read_scheduled_scan_status(state_dir)["status"], "not_run")
+            state_dir.chmod(0o755)
+            with self.assertRaises(HTTPException) as raised:
+                read_scheduled_scan_status(state_dir)
+            self.assertEqual(raised.exception.status_code, 503)
+            self.assertEqual(raised.exception.detail, "Scheduled scanner status is unreadable")
+
+    def test_running_scan_does_not_infer_missing_paper_counters(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            state_dir = Path(temporary)
+            state_dir.chmod(0o700)
+            path = state_dir / "2026-12-08.json"
+            path.write_text(json.dumps({
+                "date_utc": "2026-12-08", "status": "running",
+                "markets": [], "execution_authorized": False,
+            }), encoding="utf-8")
+            path.chmod(0o600)
+            body = read_scheduled_scan_status(state_dir)
+        self.assertIsNone(body["paper_calls"])
+        self.assertIsNone(body["ledger_writes"])
+
+    def test_scheduled_scan_route_reads_only_configured_state(self):
+        with tempfile.TemporaryDirectory() as temporary, \
+             patch.dict(os.environ, {"QE_SCAN_STATE_DIR": temporary}):
+            Path(temporary).chmod(0o700)
+            body = scheduled_scan_status()
+        self.assertEqual(body["status"], "not_run")
+        self.assertFalse(body["execution_authorized"])
     def test_invalid_request(self):
         self.assertEqual(TestClient(app).post("/research",json={}).status_code,422)
 

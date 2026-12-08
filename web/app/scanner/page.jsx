@@ -1,12 +1,13 @@
 "use client";
-import {useState} from "react";
+import {useEffect,useState} from "react";
 
 const card={background:"#fff",border:"1px solid #dfe5ec",borderRadius:14,padding:20,boxShadow:"0 3px 14px #0f172a0a"};
 const label={display:"block",fontSize:12,color:"#64748b",marginBottom:6};
 const fmt=(x,n=2)=>Number.isFinite(Number(x))?(100*Number(x)).toFixed(n)+" %":"—";
 
 export default function Scanner(){
- const [market,setMarket]=useState("XPAR"),[report,setReport]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
+ const [market,setMarket]=useState("XPAR"),[report,setReport]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[automatic,setAutomatic]=useState(null),[automaticError,setAutomaticError]=useState("");
+ useEffect(()=>{fetch("/api/scheduled-scan",{cache:"no-store"}).then(async response=>{const body=await response.json();if(!response.ok)throw Error(body.detail||"État automatique indisponible");setAutomatic(body)}).catch(e=>setAutomaticError(e.message))},[]);
  async function run(){setBusy(true);setError("");setReport(null);try{
   const response=await fetch("/api/scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mic:market}),cache:"no-store"});
   const body=await response.json();if(!response.ok)throw Error(typeof body.detail==="string"?body.detail:"Scanner MKD indisponible");setReport(body);
@@ -23,6 +24,14 @@ export default function Scanner(){
    <button onClick={run} disabled={busy} style={{padding:"12px 20px",border:0,borderRadius:8,background:busy?"#94a3b8":"#1d4ed8",color:"white",fontWeight:700,cursor:busy?"wait":"pointer"}}>{busy?"Analyse MKD en cours…":"Scanner la dernière séance"}</button>
    <span style={{fontSize:12,color:"#64748b",paddingBottom:10}}>Source gratuite · Yahoo via MKD · EUR/USD · aucun ordre</span>
   </div>
+  <section aria-label="Dernier scan automatique" style={{...card,marginTop:14,borderColor:automatic?.status==="success"?"#bbf7d0":"#dfe5ec",background:automatic?.status==="success"?"#f0fdf4":"#f8fafc"}}>
+   <div style={{display:"flex",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}><div><b>Dernier scan automatique</b><p style={{margin:"5px 0 0",color:"#64748b",fontSize:13}}>{automaticError?"État du scheduler indisponible":automatic?.status==="not_run"?"Aucun scan quotidien enregistré":automatic?`${automatic.status} · ${automatic.date_utc||"date inconnue"} UTC · ${automatic.mode}`:"Chargement de l’état…"}</p></div>{automatic?.finished_at&&<span style={{fontSize:12,color:"#64748b"}}>Terminé : {automatic.finished_at}</span>}</div>
+   {automaticError&&<p role="alert" style={{margin:"8px 0 0",fontSize:13,color:"#991b1b"}}>{automaticError}</p>}
+   {automatic?.status==="failed_closed"&&automatic.error&&<p role="alert" style={{margin:"8px 0 0",fontSize:13,color:"#991b1b"}}>{automatic.error}</p>}
+   {automatic?.markets?.length>0&&<div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:10}}>{automatic.markets.map(row=><span key={row.mic} style={{padding:"6px 9px",borderRadius:7,background:"white",border:"1px solid #e2e8f0",fontSize:12}}><b>{row.mic}</b> · {row.unique_candidates} examinés · {row.ranked_count} classés · {row.rejected_count} exclus{Object.entries(row.rejection_reasons||{}).map(([reason,count])=>` · ${reason}: ${count}`).join("")}{row.quality_statuses?.length?` · qualité: ${row.quality_statuses.join(", ")}`:""}</span>)}</div>}
+   {automatic?.mkd_report?.sha256&&<p style={{margin:"8px 0 0",fontSize:11,color:"#64748b"}}>Rapport MKD SHA-256 : <code>{automatic.mkd_report.sha256}</code></p>}
+   {automatic&&<p style={{margin:"8px 0 0",fontSize:12,color:"#475569"}}>Ce traitement est en recherche seule : PAPER {automatic.paper_calls??"non renseigné"} appel(s), ledger {automatic.ledger_writes??"non renseigné"} écriture(s), exécution réelle désactivée.</p>}
+  </section>
   {error&&<div role="alert" style={{...card,marginTop:16,borderColor:"#fca5a5",color:"#991b1b"}}><b>Scanner indisponible</b><p style={{marginBottom:0}}>{error}</p></div>}
   {report&&<section style={{marginTop:20}}>
    <div style={{...card,background:ranked.length?"#f0fdf4":"#fff7ed",borderColor:ranked.length?"#bbf7d0":"#fed7aa"}}>

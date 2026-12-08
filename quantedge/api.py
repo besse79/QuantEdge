@@ -1,7 +1,10 @@
 """Read-only research API. No order placement or database mutations."""
+import json
 import os
+import re
 from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from uuid import UUID
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -25,6 +28,92 @@ class ResearchRequest(BaseModel):
 @app.get("/health")
 def health():
     return {"status": "ok", "mode": "research_only"}
+
+
+_SCAN_STATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
+_SCAN_RUN_STATUSES = {"running", "success", "failed_closed"}
+
+
+def read_scheduled_scan_status(state_dir=None):
+    """Return a bounded summary of the scheduler's private daily state file."""
+    directory = Path(state_dir or os.environ.get(
+        "QE_SCAN_STATE_DIR", str(Path.home() / ".local/state/quantedge-daily-scan")))
+    if not directory.exists():
+        return {"status": "not_run", "mode": "research_only",
+                "paper_calls": 0, "ledger_writes": 0,
+                "execution_authorized": False, "markets": []}
+    try:
+        mode = directory.stat().st_mode
+        if not directory.is_dir() or mode & 0o077:
+            raise ValueError("scanner state directory permissions are not private")
+        state_paths = sorted(
+            (path for path in directory.iterdir()
+             if _SCAN_STATE_NAME.fullmatch(path.name) and not path.is_symlink()),
+            key=lambda path: path.name,
+        )
+        if not state_paths:
+            return {"status": "not_run", "mode": "research_only",
+                    "paper_calls": 0, "ledger_writes": 0,
+                    "execution_authorized": False, "markets": []}
+        path = state_paths[-1]
+        if path.stat().st_mode & 0o077:
+            raise ValueError("scanner state file permissions are not private")
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError):
+        raise HTTPException(503, "Scheduled scanner status is unreadable") from None
+
+    status = state.get("status") if isinstance(state, dict) else None
+    markets = state.get("markets") if isinstance(state, dict) else None
+    execution_authorized = state.get("execution_authorized") if isinstance(state, dict) else None
+    paper_calls = state.get("paper_calls") if isinstance(state, dict) else None
+    ledger_writes = state.get("ledger_writes") if isinstance(state, dict) else None
+    if (status not in _SCAN_RUN_STATUSES or not isinstance(markets, list)
+            or execution_authorized is not False
+            or (paper_calls is not None and (type(paper_calls) is not int or paper_calls < 0))
+            or (ledger_writes is not None and (type(ledger_writes) is not int or ledger_writes < 0))):
+        raise HTTPException(503, "Scheduled scanner status is incomplete")
+    summary_markets = []
+    for market in markets:
+        if not isinstance(market, dict):
+            raise HTTPException(503, "Scheduled scanner status is incomplete")
+        counts = (market.get("unique_candidates"), market.get("ranked_count"),
+                  market.get("rejected_count"))
+        reasons = market.get("rejection_reasons", {})
+        if (not all(type(value) is int and value >= 0 for value in counts)
+                or not isinstance(reasons, dict)
+                or any(type(value) is not int or value < 0 for value in reasons.values())):
+            raise HTTPException(503, "Scheduled scanner status is incomplete")
+        summary_markets.append({
+            "mic": str(market.get("mic", "")),
+            "unique_candidates": counts[0],
+            "ranked_count": counts[1],
+            "rejected_count": counts[2],
+            "rejection_reasons": reasons,
+            "quality_statuses": market.get("quality_statuses", []),
+            "end": market.get("end"),
+        })
+    return {
+        "date_utc": state.get("date_utc"),
+        "status": status,
+        "mode": "research_only",
+        "started_at": state.get("started_at"),
+        "finished_at": state.get("finished_at"),
+        "mkd_report": ({key: state["mkd_report"][key]
+                        for key in ("sha256", "generated_at")
+                        if key in state["mkd_report"]}
+                       if isinstance(state.get("mkd_report"), dict) else None),
+        "markets": summary_markets,
+        "paper_calls": paper_calls,
+        "ledger_writes": ledger_writes,
+        "execution_authorized": False,
+        "error": state.get("error") if status == "failed_closed" else None,
+    }
+
+
+@app.get("/scheduled-scan")
+def scheduled_scan_status():
+    """Expose the last read-only scheduled scan without returning raw scan rows."""
+    return read_scheduled_scan_status()
 
 @app.post("/research")
 def research(request: ResearchRequest):
