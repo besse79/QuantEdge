@@ -1,11 +1,12 @@
 import unittest
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import uuid4
 from fastapi.testclient import TestClient
 from quantedge.api import app, daily_scan, ScanRequest
+from quantedge.api import PortfolioBacktestRequest, portfolio_backtest
 
 class APITests(unittest.TestCase):
     def test_health(self):
@@ -41,6 +42,30 @@ class APITests(unittest.TestCase):
     def test_multi_asset_backtest_rejects_excess_exposure(self):
         response=TestClient(app).post("/portfolio-backtest",json={"mic":"XPAR","start":"2026-01-02","end":"2026-01-30","max_positions":5,"max_position_weight":0.3})
         self.assertEqual(response.status_code,422)
+
+    def test_multi_asset_backtest_reports_unconfigured_snapshot_registry(self):
+        sessions=[SimpleNamespace(day=date(2026,1,2)),SimpleNamespace(day=date(2026,1,5))]
+        with patch.dict(os.environ,{},clear=True), \
+             patch("quantedge.api.exchange_sessions",return_value=sessions):
+            body=portfolio_backtest(PortfolioBacktestRequest(
+                mic="XNAS",start=date(2026,1,2),end=date(2026,1,5)))
+        self.assertEqual(body["reason_code"],"dated_universe_snapshot_unavailable")
+        self.assertIn("not configured",body["detail"])
+        self.assertFalse(body["signals_generated"])
+        self.assertIsNone(body["metrics"])
+
+    def test_multi_asset_backtest_never_claims_go_with_membership_only(self):
+        sessions=[SimpleNamespace(day=date(2026,1,2)),SimpleNamespace(day=date(2026,1,5))]
+        verified={session.day:{"members":({"instrument_id":"abc"},)} for session in sessions}
+        with patch("quantedge.api.exchange_sessions",return_value=sessions), \
+             patch("quantedge.api.load_approved_series",return_value=verified):
+            body=portfolio_backtest(PortfolioBacktestRequest(
+                mic="XNAS",start=date(2026,1,2),end=date(2026,1,5)))
+        self.assertEqual(body["status"],"NO_GO")
+        self.assertEqual(body["reason_code"],"point_in_time_signal_replay_unavailable")
+        self.assertFalse(body["signals_generated"])
+        self.assertIsNone(body["trades"])
+        self.assertFalse(body["paper_eligible"])
 
     def test_scanner_route_uses_read_only_mkd_and_returns_blocked_report(self):
         now=datetime.now(timezone.utc)

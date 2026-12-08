@@ -7,6 +7,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from .calendar import exchange_sessions
 from .research import run_momentum
+from .universe_snapshots import load_approved_series
 
 app = FastAPI(title="QuantEdge Research")
 
@@ -84,7 +85,7 @@ class PortfolioBacktestRequest(BaseModel):
 
 @app.post("/portfolio-backtest")
 def portfolio_backtest(request: PortfolioBacktestRequest):
-    """Fail closed until daily point-in-time universe snapshots are available."""
+    """Fail closed unless approved membership history is available for every session."""
     if (request.end > datetime.now(timezone.utc).date() or request.start >= request.end
             or (request.end-request.start).days > 3653
             or request.max_positions*request.max_position_weight > 1):
@@ -93,6 +94,25 @@ def portfolio_backtest(request: PortfolioBacktestRequest):
         sessions=exchange_sessions(request.mic,request.start,request.end)
     except (ValueError, KeyError):
         raise HTTPException(422,"Invalid exchange calendar or session range") from None
+    reason_code = "dated_universe_snapshot_unavailable"
+    detail = "Aucun snapshot d'univers daté n'est configuré; l'univers courant ne peut pas remplacer les constituants historiques."
+    try:
+        series = load_approved_series(
+            os.environ.get("QE_UNIVERSE_SNAPSHOT_DIR"),
+            os.environ.get("QE_UNIVERSE_APPROVALS"),
+            mic=request.mic, sessions=tuple(session.day for session in sessions))
+    except FileNotFoundError as exc:
+        detail = str(exc)
+    except ValueError as exc:
+        reason_code = "dated_universe_snapshot_unverified"
+        detail = str(exc)
+    else:
+        # Membership approval is necessary but not sufficient: the current service
+        # has no point-in-time signal replay adapter that joins these snapshots to
+        # each session's as-known MKD bars and FX revisions.
+        reason_code = "point_in_time_signal_replay_unavailable"
+        detail = (f"Snapshots approuvés disponibles pour {len(series)} séances, mais le raccordement des barres/FX point-in-time "
+                  "au scanner historique n'est pas implémenté.")
     return {"status":"NO_GO","mode":"research_only","market":request.mic,
             "start":request.start.isoformat(),"end":request.end.isoformat(),
             "sessions_requested":len(sessions),"initial_cash_eur":request.initial_cash,
@@ -100,8 +120,8 @@ def portfolio_backtest(request: PortfolioBacktestRequest):
                           "max_position_weight":request.max_position_weight,
                           "fee_per_order_eur":request.fee_per_order,
                           "slippage_bps":request.slippage_bps},
-            "reason_code":"dated_universe_snapshot_unavailable",
-            "detail":"MKD ne fournit pas à cette API les snapshots d'univers point-in-time requis pour un backtest multi-actifs sans biais de survivance.",
+            "reason_code":reason_code,
+            "detail":detail,
             "signals_generated":False,"trades":None,"metrics":None,
             "paper_eligible":False,"live_execution_authorized":False}
 
