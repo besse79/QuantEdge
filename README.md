@@ -129,3 +129,35 @@ Backtest sizing and simulated cash accounting interpret the decimal string repre
 For optional research-only EUR equity marks, supply `--fx-revisions fx.json`. The JSON array contains `day`, integer `revision`, `base`, `quote`, `rate`, `quality_status`, `published_at`, and `first_available_at`. Only EUR/USD and USD/EUR are accepted; EUR/USD is USD per EUR. At each session cutoff the latest effective day and latest visible revision per pair are selected; stale rates (over four calendar days), invalid corrections, duplicate revisions, and both directions on the same latest day fail closed. The report includes the rate and revision used for each strategy and benchmark mark. EUR inputs use a rate of one. These marks do not simulate FX conversion or EUR-funded trades, and the original metrics remain in the instrument currency. Caller-supplied timestamps and rates are uncertified and cannot authorize PAPER.
 
 The optional EUR valuation also reports strategy and benchmark return, drawdown, and zero-risk-free Sharpe using the first session cutoff mark as the baseline and subsequent cutoff marks as the return series. The reported dates identify that interval; a single mark has zero return and no Sharpe. This is a valuation of native-currency simulated equity, including cash, not a EUR-funded trading simulation. No initial FX conversion is assumed. The marks and metrics remain research-only.
+
+## Read-only automatic scanner
+
+The optional `scripts.scheduled_scanner` process calls only `GET /health` and
+`POST /scan`; it never opens the PAPER DSN or calls a portfolio, ledger, or order
+route. The user systemd templates in `systemd/quantedge-research-scan@.service`
+and `.timer` schedule it for Tue–Sat at 13:05 UTC, five minutes after the current
+MKD timer's 13:00 UTC trigger. The scanner waits up to 90 minutes for MKD's
+same-day timer trigger and service completion, then requires `Result=success`, a
+same-day report generated after 13:00 UTC, `success=true`, all expected IDs
+processed, and an empty failure list. If any condition fails, it writes a
+`failed_closed` state record and makes no API scan calls. The default MKD daily
+cycle can take up to 90 minutes; the service timeout is 100 minutes. If the cycle
+exceeds that limit, no scan occurs for that day.
+
+Before scanning, the process takes a nonblocking shared lock on MKD's existing
+`daily-eod.lock`; this closes the race where a new collection begins after the
+status check. A private per-day claim and global lock prevent duplicate or
+concurrent scans. A failed or interrupted claim is not retried automatically that
+day; it remains visible for review. Each successful state record contains the MKD
+report hash, each complete API scanner response with a digest, session per market,
+ranked/rejected counts, quality/exclusion reasons, and explicit zero PAPER
+calls/ledger writes. It does not store or promote staged data.
+`QE_ENABLE_PAPER=0` is fixed in the unit.
+
+After deploying a validated release, copy both unit templates to
+`~/.config/systemd/user/`, verify them with `systemd-analyze --user verify`, and
+enable only the instance for that release SHA, for example
+`systemctl --user enable --now quantedge-research-scan@<release-sha>.timer`.
+Rollback is `systemctl --user disable --now quantedge-research-scan@<release-sha>.timer`;
+the API, Web, DB unit, and PAPER ledger are untouched by this scanner timer.
+This template is not enabled by this PR.
