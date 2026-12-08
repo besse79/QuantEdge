@@ -5,6 +5,21 @@ from uuid import uuid4
 from quantedge.paper_ledger import initialize, calculate_cash, record_simulated_trade
 
 class LedgerTests(unittest.TestCase):
+    def test_snapshot_reads_legacy_schema_without_migration(self):
+        from quantedge.paper_ledger import snapshot
+        connection=MagicMock()
+        cursor=connection.cursor.return_value.__enter__.return_value
+        cursor.fetchone.side_effect=[("quantedge_paper",),(500,),(False,)]
+        cursor.fetchall.return_value=[]
+        result=snapshot(connection)
+        self.assertEqual(result["cash"],"500")
+        self.assertEqual(result["positions"],[])
+        self.assertIsNone(result["data_warning"])
+        self.assertTrue(any("information_schema.columns" in call.args[0]
+                            for call in cursor.execute.call_args_list))
+        self.assertFalse(any("quality_status='staged_unverified'" in call.args[0]
+                             for call in cursor.execute.call_args_list))
+
     def test_execution_time_is_recorded_and_part_of_idempotency(self):
         connection = MagicMock()
         cursor = connection.cursor.return_value.__enter__.return_value
