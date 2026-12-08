@@ -1,5 +1,30 @@
 # QuantEdge
 
+## Point-in-time universe series for portfolio research
+
+`POST /portfolio-backtest` does not infer a past universe from today's active MKD
+listings. It accepts dated constituent snapshots only from an operator-provisioned
+registry, configured with `QE_UNIVERSE_SNAPSHOT_DIR` and `QE_UNIVERSE_APPROVALS`.
+For each exchange session, the snapshot file is
+`<snapshot-dir>/<MIC>/<YYYY-MM-DD>.json`; the approvals file maps each MIC and
+session date to the SHA-256 of those exact file bytes. A snapshot contains
+`schema_version: 1`, `as_of`, `mic`, an HTTPS `source_url`, `source_sha256` of the
+original free-source export, and a non-empty `members` array of
+`instrument_id`, `symbol`, `mic`, and `currency` (EUR or USD). Every requested
+exchange session must have a pinned snapshot. The approval registry must be
+maintained outside the application release with write access restricted to the
+review/approval process; a JSON self-assertion is not approval.
+
+These snapshots are a required input, not a certificate of complete exchange
+history. The operator must independently verify provider coverage and constituent
+changes, preserve the original exports, and pin the snapshot hashes. Even with a
+complete approved series, the API currently returns `NO_GO` with
+`point_in_time_signal_replay_unavailable`: the historical scanner has not yet been
+joined to as-known MKD bars and EUR/USD revisions at every historical signal
+cutoff. Missing or unapproved files also return `NO_GO` with a specific reason.
+No signals, trades, metrics, PAPER eligibility, or live execution are produced by
+this route until that replay path is implemented and recetté.
+
 Research-only daily momentum backtest using MarketDataHub PostgreSQL.
 
 ## Run
