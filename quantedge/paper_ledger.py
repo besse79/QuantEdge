@@ -75,8 +75,17 @@ def snapshot(connection):
             ORDER BY instrument_id
         """)
         positions=cursor.fetchall()
-        cursor.execute("SELECT EXISTS(SELECT 1 FROM qe_paper_trade WHERE quality_status='staged_unverified')")
-        staged=bool(cursor.fetchone()[0])
+        # Older production schemas predate provenance columns. Keep the read-only
+        # account endpoint compatible without implicitly migrating that database.
+        cursor.execute("""SELECT EXISTS(
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name='qe_paper_trade'
+              AND column_name='quality_status')""")
+        has_quality_column=bool(cursor.fetchone()[0])
+        staged=False
+        if has_quality_column:
+            cursor.execute("SELECT EXISTS(SELECT 1 FROM qe_paper_trade WHERE quality_status='staged_unverified')")
+            staged=bool(cursor.fetchone()[0])
         return {"cash":str(row[0]),"currency":"EUR",
                 "positions":[{"instrument_id":str(i),"quantity":int(q)} for i,q in positions],
                 "execution_authorized":False,
