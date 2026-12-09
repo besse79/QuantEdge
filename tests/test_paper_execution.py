@@ -123,16 +123,18 @@ class ExecutionTests(unittest.TestCase):
     def test_qualified_fill(self,record):
         c=MagicMock()
         intent=dict(event_id="a",instrument_id="b",side="BUY",quantity=2,execution_session="2026-11-27",signal_at="2026-11-26T20:00:00+00:00")
-        fill=dict(instrument_id="b",quality_status="valid",currency="EUR",session="2026-11-27",signal_at="2026-11-26T20:00:00+00:00",executed_at="2026-11-27T09:00:00+00:00",available_at="2026-11-27T09:01:00+00:00",price=10,fee=1,provenance={"source":"MarketDataHub","quality_status":"valid"})
+        fill=dict(instrument_id="b",quality_status="valid",currency="EUR",session="2026-11-27",signal_at="2026-11-26T20:00:00+00:00",executed_at="2026-11-27T09:00:00+00:00",available_at="2026-11-27T09:00:00+00:00",price=10,fee=1,provenance={"source":"MarketDataHub","quality_status":"valid"})
         intent.update(calendar="test", signal_session="2026-11-26")
         calendar = [SimpleNamespace(day=date(2026, 11, 26), closes_at=datetime.fromisoformat("2026-11-26T17:00:00+00:00")),
                     SimpleNamespace(day=date(2026, 11, 27), opens_at=datetime.fromisoformat("2026-11-27T08:00:00+00:00"), closes_at=datetime.fromisoformat("2026-11-27T09:00:00+00:00"))]
         with patch("quantedge.paper_execution.exchange_sessions", return_value=calendar):
             execute_batch(c,[intent],{"a":fill},authorized=True,slippage_bps=100)
             with self.assertRaisesRegex(ValueError, "calendar"):
-                execute_batch(c,[intent],{"a":dict(fill, executed_at="2026-11-27T08:30:00+00:00")},authorized=True)
+                execute_batch(c,[intent],{"a":dict(fill, executed_at="2026-11-27T08:30:00+00:00", available_at="2026-11-27T08:30:00+00:00")},authorized=True)
             with self.assertRaisesRegex(ValueError, "calendar"):
                 execute_batch(c,[dict(intent, signal_session="2026-11-25")],{"a":fill},authorized=True)
+            with self.assertRaisesRegex(ValueError, "pending confirmation"):
+                execute_batch(c,[intent],{"a":dict(fill, ingested_at="2026-11-27T09:01:00+00:00")},authorized=True)
         record.assert_called_once()
         self.assertEqual(record.call_args.kwargs["executed_at"], datetime.fromisoformat(fill["executed_at"]))
         self.assertEqual(record.call_args.kwargs["reference_price"], 10)

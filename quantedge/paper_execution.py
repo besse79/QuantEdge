@@ -38,6 +38,8 @@ def execute_batch(connection, intents, fills, *, authorized=False, slippage_bps=
         if fill["instrument_id"]!=intent["instrument_id"]:
             raise ValueError("instrument mismatch")
         signal, execution, available=(datetime.fromisoformat(fill[k]) for k in ("signal_at","executed_at","available_at"))
+        ingested_at = (datetime.fromisoformat(fill["ingested_at"])
+                       if fill.get("ingested_at") else None)
         intended_signal = datetime.fromisoformat(intent["signal_at"])
         session = date.fromisoformat(str(intent["execution_session"]))
         snapshot = (intended_signal, session)
@@ -47,11 +49,15 @@ def execute_batch(connection, intents, fills, *, authorized=False, slippage_bps=
             raise ValueError("mixed batch signal or execution session")
         if intent.get("side") not in ("BUY", "SELL"):
             raise ValueError("invalid intent side")
-        if (any(t.utcoffset() is None for t in (signal, execution, available, intended_signal))
+        if (any(t.utcoffset() is None for t in
+                (signal, execution, available, intended_signal))
+                or (ingested_at is not None and ingested_at.utcoffset() is None)
                 or signal != intended_signal or execution.date() != session
                 or signal.astimezone(execution.tzinfo).date() >= session
                 or not signal < execution <= available <= now):
             raise ValueError("invalid fill chronology")
+        if available > execution or (ingested_at is not None and ingested_at > execution):
+            raise ValueError("execution quote was not available at simulated fill time; pending confirmation required")
         if quality == "staged_unverified" and available > execution:
             raise ValueError("staged fill was unavailable at simulated execution")
         # Apply the cycle's exchange-session rules to direct callers as well.

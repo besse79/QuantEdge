@@ -161,3 +161,52 @@ enable only the instance for that release SHA, for example
 Rollback is `systemctl --user disable --now quantedge-research-scan@<release-sha>.timer`;
 the API, Web, DB unit, and PAPER ledger are untouched by this scanner timer.
 This template is not enabled by this PR.
+
+## Pending-open PAPER mode (separate simulation-only route)
+
+`scripts.scheduled_paper` can also run the separate `--observed-paper` route.
+It requires the isolated QuantEdge database, `QE_ENABLE_PAPER=1`, and the
+explicit `QE_PAPER_OBSERVED_MODE=1` gate. This route accepts only a complete
+dated market-membership report and records new orders as pending before their
+next exchange open. Order quantities are fixed at the signal cutoff. A later
+MKD cycle may confirm a fill only when the EOD bar for that exact next session
+has been published and its `first_available_at` is no earlier than the
+simulated open. The ledger keeps source `published_at`, `first_available_at`,
+and `ingested_at` separate from `submitted_at`, simulated `execution_at`, and
+ledger `recorded_at`. It does not infer a provider observation time from
+ingestion. An EOD close is never
+used as if it were an intraday/open observation.
+
+The EOD bar must have complete exchange-calendar and point-in-time provenance.
+An incomplete universe, an unavailable next-session bar, an ambiguous first
+observation, an unqualified quality status, or unavailable qualified FX creates
+no fill. The order stays pending while its execution session is open and is
+cancelled with a reason if that session closes without complete observation.
+`staged_unverified` is accepted only
+when `QE_PAPER_ALLOW_STAGED_SIMULATION=1` is explicitly supplied; it remains
+staged in the order and trade ledger, carries its revision digest and warning,
+and is never eligible for live execution. This does not certify data or change
+the qualified-history scanner. The route has no broker call and refuses a
+configuration that declares broker/live execution enabled.
+
+The release template is `systemd/quantedge-paper-cycle@.service` with timer
+`systemd/quantedge-paper-cycle@.timer`. The timer is **not enabled by this
+change**. A protected
+`~/.config/quantedge/paper.env` must provide separate `MKD_DSN` and
+`QE_PAPER_DSN` (the latter must name `quantedge_paper`), the approved dated
+manifest directory, and MKD report/shared-lock paths. Keep staged simulation
+disabled unless explicitly accepted for the isolated PAPER route. Install the
+templates and enable the exact validated release only after a recent approved
+manifest and the target PAPER database are verified. Rollback disables only
+`quantedge-paper-cycle@<release-sha>.timer`; it does not touch MKD or the
+ledger.
+
+Before enabling this route on any database, stop its PAPER timer and take a
+verified PostgreSQL custom-format backup, for example with
+`pg_dump --format=custom --file=/path/to/quantedge-paper.dump "$QE_PAPER_DSN"`.
+Apply the additive schema setup explicitly with
+`QE_PAPER_DSN=... python scripts/migrate_observed_paper.py --backup /path/to/quantedge-paper.dump`.
+The cycle runner never executes DDL; it fails closed until pending-order,
+cycle-claim, mark, and trade-provenance schema is present. For rollback, stop
+the release timer and restore the pre-migration backup into the isolated PAPER
+database; do not delete or rewrite existing trade history.
