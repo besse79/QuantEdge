@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "instrument_id": "00000000-0000-4000-8000-000000000101",
+  "currency": "EUR",
+  "provider": "yahoo",
+  "calendar": "XPAR",
+  "cycles": [
+    {
+      "signal_session": "2026-01-02",
+      "signal_close": "2026-01-02T16:30:00+00:00",
+      "signal_at": "2026-01-02T18:30:00+00:00",
+      "momentum": 0.1,
+      "research_candidate": true,
+      "signal_price": "10.00",
+      "execution_session": "2026-01-05",
+      "execution_close": "2026-01-05T16:30:00+00:00",
+      "available_at": "2026-01-05T18:30:00+00:00",
+      "execution_price": "10.00",
+      "as_of": "2026-01-05T20:00:00+00:00"
+    },
+    {
+      "signal_session": "2026-01-05",
+      "signal_close": "2026-01-05T16:30:00+00:00",
+      "signal_at": "2026-01-05T18:30:00+00:00",
+      "momentum": -0.1,
+      "research_candidate": false,
+      "signal_price": "10.00",
+      "execution_session": "2026-01-06",
+      "execution_close": "2026-01-06T16:30:00+00:00",
+      "available_at": "2026-01-06T18:30:00+00:00",
+      "execution_price": "11.00",
+      "as_of": "2026-01-06T20:00:00+00:00"
+    }
+  ]
+}

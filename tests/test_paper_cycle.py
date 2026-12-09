@@ -1,11 +1,17 @@
 import unittest
 from datetime import date, datetime, timedelta, timezone
 from quantedge.mkd_backtest import Session
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 from uuid import uuid4
 from quantedge.paper_cycle import run_cycle
 
 class CycleTests(unittest.TestCase):
+    def setUp(self):
+        self.mark_patch = patch("quantedge.paper_cycle.record_mark",
+                                return_value={"status": "recorded"})
+        self.mark_patch.start()
+        self.addCleanup(self.mark_patch.stop)
+
     def test_missing_or_mismatched_history_calendar_fails_before_database(self):
         key = str(uuid4())
         row = dict(instrument_id=key, provider="test", currency="EUR", momentum=1,
@@ -86,7 +92,7 @@ class CycleTests(unittest.TestCase):
         paper = MagicMock()
         cursor = paper.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [("quantedge_paper",), (500,), ("2026-11-27",), None, None]
-        with patch("quantedge.paper_cycle.snapshot", return_value={}), \
+        with patch("quantedge.paper_cycle.snapshot", return_value={"cash": "500", "positions": []}), \
              patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
              patch("quantedge.paper_cycle.load_fill", return_value={"price": 10}) as load_fill, \
              patch("quantedge.paper_cycle.rebalance", return_value=[]), \
@@ -118,7 +124,7 @@ class CycleTests(unittest.TestCase):
             return {"price": 100}
         from decimal import Decimal
         with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
-             patch("quantedge.paper_cycle.snapshot", return_value={}), \
+             patch("quantedge.paper_cycle.snapshot", return_value={"cash": "500", "positions": []}), \
              patch("quantedge.paper_cycle.eur_rate", return_value=Decimal("0.9")) as fx, \
              patch("quantedge.paper_cycle.rebalance", side_effect=sizing), \
              patch("quantedge.paper_cycle.load_fill", side_effect=fill), \
@@ -261,7 +267,7 @@ class CycleTests(unittest.TestCase):
                     return next(responses)
                 cursor.fetchone.side_effect = fetchone
                 with patch("quantedge.paper_cycle.exchange_sessions", return_value=self.calendar()), \
-                     patch("quantedge.paper_cycle.snapshot", return_value={}) as snapshot, \
+                     patch("quantedge.paper_cycle.snapshot", return_value={"cash": "500", "positions": []}) as snapshot, \
                      patch("quantedge.paper_cycle.load_fill", return_value={}), \
                      patch("quantedge.paper_cycle.rebalance", return_value=[]), \
                      patch("quantedge.paper_cycle.execute_batch", return_value=[]):
@@ -275,7 +281,7 @@ class CycleTests(unittest.TestCase):
                     else:
                         result = run_cycle(None, paper, report, [key], {key: session}, **kwargs)
                         self.assertEqual(result["status"], "recorded")
-                        snapshot.assert_called_once()
+                        snapshot.assert_has_calls([call(paper), call(paper)])
 
     def test_duplicate_cycle_remains_idempotent(self):
         key = str(uuid4())
