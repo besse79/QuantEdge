@@ -1,0 +1,15 @@
+[Unit]
+Description=QuantEdge isolated PAPER cycle with pending next-open fills (%i)
+After=network.target mkd-daily-eod.service quantedge-preview-db.service
+Requires=quantedge-preview-db.service
+
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=%h/.config/quantedge/paper.env
+Environment=QE_ENABLE_PAPER=1
+Environment=QE_PAPER_ISOLATED=1
+Environment=QE_PAPER_OBSERVED_MODE=1
+WorkingDirectory=%h/quantedge-preview/releases/%i
+ExecStart=%h/quantedge-preview/releases/%i/.venv/bin/python -m scripts.scheduled_paper
+TimeoutStartSec=100min

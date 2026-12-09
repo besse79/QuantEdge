@@ -1,0 +1,309 @@
+"""PAPER-only pending orders confirmed by later published MKD EOD bars.
+
+This route is intentionally separate from qualified-history ``run_cycle``. It
+never promotes staged data and it never calls a broker. Orders are sized at the
+signal cutoff and recorded as pending; a fill is recorded only on a later cycle
+after the next session's EOD bar is available. The simulated execution time is
+the exchange open; ``published_at``, ``first_available_at``, ``ingested_at`` and
+the later ledger ``recorded_at`` remain distinct evidence timestamps.
+"""
+from __future__ import annotations
+
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+import hashlib
+import json
+from uuid import UUID, uuid5, NAMESPACE_URL
+
+from .calendar import exchange_sessions
+from .fx import eur_rate
+from .observed_execution import load_open_confirmation
+from .paper_ledger import (confirm_pending_order, record_pending_order,
+                           record_mark, require_observed_paper_schema, snapshot)
+from .observed_execution import load_daily_marks
+from .reallocation import rebalance
+
+def _validated_simulation_report(report, expected_ids, *, allow_staged_simulation):
+    if (report.get("source") != "MKD_PAPER_SIMULATION_HISTORY"
+            or report.get("paper_simulation_only") is not True
+            or report.get("certified") is not False
+            or report.get("paper_eligible") is not False
+            or report.get("rejected") != []):
+        raise ValueError("complete simulation-only MKD report required")
+    expected = {str(UUID(str(item))) for item in expected_ids}
+    rows = report.get("ranked")
+    if not expected or not isinstance(rows, list):
+        raise ValueError("non-empty point-in-time universe required")
+    actual = [str(UUID(str(row["instrument_id"]))) for row in rows]
+    if len(actual) != len(set(actual)) or set(actual) != expected:
+        raise ValueError("incomplete simulation universe; no orders or fills")
+    checked = []
+    common_snapshot = None
+    for row in rows:
+        try:
+            instrument = str(UUID(str(row["instrument_id"])))
+            currency = row["currency"]
+            provider = row["provider"]
+            quality = row["quality_status"]
+            momentum = Decimal(str(row["momentum"]))
+            close = Decimal(str(row["close"]))
+            signal_day = date.fromisoformat(row["signal_session"])
+            signal_at = datetime.fromisoformat(row["signal_at"])
+            signal_close = datetime.fromisoformat(row["signal_close"])
+            calendar = row["history_calendar"]
+            provenance = row["signal_provenance"]
+        except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+            raise ValueError("incomplete simulation signal provenance") from exc
+        if (currency not in ("EUR", "USD") or not provider
+                or quality not in ("valid", "staged_unverified")
+                or (quality == "staged_unverified" and not allow_staged_simulation)
+                or not momentum.is_finite() or not close.is_finite() or close <= 0
+                or type(signal_day) is not date or signal_at.utcoffset() is None
+                or signal_close.utcoffset() is None or signal_close.date() != signal_day
+                or signal_close > signal_at or not calendar
+                or row.get("certified") is not False or row.get("paper_eligible") is not False
+                or row.get("research_candidate") is not (momentum > 0)
+                or row.get("paper_simulation_only") is not (quality == "staged_unverified")
+                or not isinstance(provenance, dict)
+                or provenance.get("quality_status") != quality
+                or provenance.get("instrument_id") != instrument
+                or provenance.get("currency") != currency
+                or provenance.get("source") != "MarketDataHub"):
+            raise ValueError("invalid or ineligible simulation candidate")
+        if quality == "staged_unverified":
+            warning = row.get("simulation_warning")
+            if not isinstance(warning, str) or "staged_unverified" not in warning:
+                raise ValueError("staged signal warning is invalid")
+        digest = provenance.get("sha256")
+        source_copy = dict(provenance)
+        source_copy.pop("sha256", None)
+        actual_digest = hashlib.sha256(json.dumps(
+            source_copy, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        revisions = provenance.get("revisions")
+        if (digest != actual_digest or not isinstance(revisions, list)
+                or not revisions or provenance.get("session_end") != signal_day.isoformat()
+                or provenance.get("bar_count") != len(revisions)):
+            raise ValueError("signal provenance digest or revision coverage is invalid")
+        for revision in revisions:
+            try:
+                published = datetime.fromisoformat(revision["published_at"])
+                available = datetime.fromisoformat(revision["first_available_at"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("invalid signal revision timestamps") from exc
+            if (published.utcoffset() is None or available.utcoffset() is None
+                    or not published <= available <= signal_at):
+                raise ValueError("signal revision was not available at signal cutoff")
+        current = (signal_day, signal_at)
+        if common_snapshot is None:
+            common_snapshot = current
+        elif current != common_snapshot:
+            raise ValueError("mixed signal snapshots are not allowed")
+        checked.append(dict(row, instrument_id=instrument,
+                            paper_simulation_candidate=True,
+                            signal_provenance=provenance))
+    return checked
+
+
+def _next_open(calendar, submitted_at):
+    start = min(submitted_at.date(), submitted_at.astimezone(timezone.utc).date()) - timedelta(days=1)
+    sessions = exchange_sessions(calendar, start, start + timedelta(days=14))
+    for session in sessions:
+        if session.opens_at > submitted_at:
+            return session
+    raise ValueError("no future exchange open within 14 days")
+
+
+def _cancel_pending_order(paper, order_id, reason):
+    if not reason:
+        raise ValueError("pending order cancellation reason required")
+    with paper.cursor() as cursor:
+        cursor.execute("""
+            UPDATE qe_paper_pending_order SET status='cancelled',cancel_reason=%s
+            WHERE order_id=%s AND status='pending'
+        """, (str(reason)[:1000], order_id))
+        if cursor.rowcount != 1:
+            raise ValueError("pending PAPER order changed before cancellation")
+
+
+def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
+                        allow_staged_simulation=False, authorized=False,
+                        fee=0):
+    """Queue signal-time orders and confirm older ones only from later EOD data."""
+    if authorized is not True:
+        raise ValueError("PAPER execution disabled")
+    if (not isinstance(as_of, datetime) or as_of.utcoffset() is None
+            or as_of > datetime.now(timezone.utc)
+            or type(allow_staged_simulation) is not bool):
+        raise ValueError("invalid PAPER cycle cutoff")
+    rows = _validated_simulation_report(
+        report, expected_ids, allow_staged_simulation=allow_staged_simulation)
+    fee = Decimal(str(fee))
+    if not fee.is_finite() or fee < 0:
+        raise ValueError("invalid PAPER fee")
+    signal_at = datetime.fromisoformat(rows[0]["signal_at"])
+    if signal_at != as_of:
+        raise ValueError("PAPER signal cutoff must equal this MKD cycle cutoff")
+    execution_parameters = {"mode": "pending_open_confirmed_by_eod",
+        "fee_per_order": str(fee), "slippage_bps": 0,
+        "allow_staged_simulation": allow_staged_simulation,
+        "risk_model": "quantedge.reallocation.rebalance/defaults"}
+    fingerprint = hashlib.sha256(json.dumps(
+        {"report": report, "expected_ids": sorted(str(i) for i in expected_ids),
+         "execution_parameters": execution_parameters},
+        sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+    with paper.transaction():
+        with paper.cursor() as cursor:
+            cursor.execute("SELECT current_database()")
+            if cursor.fetchone()[0] != "quantedge_paper":
+                raise ValueError("isolated PAPER database required")
+            require_observed_paper_schema(paper)
+            cursor.execute("SELECT pg_advisory_xact_lock(81722026)")
+            cursor.execute("SELECT cash FROM qe_paper_account WHERE id=1 FOR UPDATE")
+            if cursor.fetchone() is None:
+                raise ValueError("PAPER account not initialized")
+            cursor.execute("""
+                INSERT INTO qe_paper_observed_cycle(cycle_fingerprint,signal_at,report_source)
+                VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING cycle_fingerprint
+            """, (fingerprint, signal_at, report["source"]))
+            if cursor.fetchone() is None:
+                return {"status": "duplicate", "filled": [], "pending": []}
+
+        with paper.cursor() as cursor:
+            cursor.execute("""
+                SELECT order_id,instrument_id,side,quantity,signal_session,submitted_at,
+                       execution_session,calendar,provider,currency,signal_price_eur,
+                       signal_quality,signal_provenance,simulation_warning
+                FROM qe_paper_pending_order WHERE status='pending'
+                ORDER BY execution_session,submitted_at,order_id FOR UPDATE
+            """)
+            columns = [item.name for item in cursor.description]
+            pending_orders = [dict(zip(columns, row)) for row in cursor.fetchall()]
+        # Do not let a later execution overtake an earlier pending open. If the
+        # earliest session has expired without a complete observation, cancel it.
+        pending_orders.sort(key=lambda order: (
+            exchange_sessions(order["calendar"], order["execution_session"],
+                              order["execution_session"])[0].opens_at,
+            str(order["order_id"])))
+        observations = []
+        for order in pending_orders:
+            try:
+                observation = load_open_confirmation(
+                    mkd, order, recorded_at=as_of,
+                    allow_staged_simulation=allow_staged_simulation)
+            except ValueError as exc:
+                session = exchange_sessions(order["calendar"],
+                    order["execution_session"], order["execution_session"])[0]
+                if session.closes_at > as_of:
+                    raise
+                _cancel_pending_order(paper, order["order_id"],
+                                      f"unqualified_confirmation:{exc}")
+                continue
+            if observation is None:
+                session = exchange_sessions(order["calendar"],
+                    order["execution_session"], order["execution_session"])[0]
+                if session.closes_at > as_of:
+                    break
+                _cancel_pending_order(paper, order["order_id"],
+                                      "execution_session_closed_without_complete_observation")
+                continue
+            observations.append((order, observation))
+        filled = []
+        for order, observation in observations:
+            result = confirm_pending_order(paper, order["order_id"], observation, fee=fee)
+            if result == "recorded":
+                filled.append(str(order["order_id"]))
+
+        account = snapshot(paper)
+        held_ids = {item["instrument_id"] for item in account["positions"]}
+        signal_prices = {}
+        for row in rows:
+            if not (row["instrument_id"] in held_ids
+                    or (row["research_candidate"] is True
+                        and row["paper_simulation_candidate"] is True)):
+                continue
+            signal_day = date.fromisoformat(row["signal_session"])
+            cutoff = datetime.fromisoformat(row["signal_at"])
+            rate = eur_rate(mkd, row["currency"], day=signal_day,
+                            as_of=cutoff, provider=row["provider"])
+            signal_prices[row["instrument_id"]] = (
+                Decimal(str(row["close"])) * rate).quantize(Decimal("0.00000001"))
+        with paper.cursor() as cursor:
+            cursor.execute("""
+                SELECT instrument_id,
+                       CASE WHEN side='BUY' THEN quantity ELSE 0 END,
+                       CASE WHEN side='BUY' THEN signal_price_eur*quantity+%s ELSE 0 END
+                FROM qe_paper_pending_order WHERE status='pending'
+            """, (fee,))
+            pending = cursor.fetchall()
+        pending_ids = {str(item[0]) for item in pending}
+        reserved_cash = sum((Decimal(str(item[2])) for item in pending), Decimal(0))
+        planning_rows = [dict(row,
+            paper_simulation_candidate=(row["paper_simulation_candidate"]
+                                       and row["instrument_id"] not in pending_ids),
+            research_candidate=(row["research_candidate"]
+                                and row["instrument_id"] not in pending_ids))
+            for row in rows]
+        planned = rebalance(account, planning_rows, signal_prices,
+            session=signal_at.isoformat(), fee=fee, simulation_only=True,
+            reserved_cash=reserved_cash, use_sale_proceeds=False)
+        planned = [order for order in planned if order["instrument_id"] not in pending_ids]
+        for order in planned:
+            instrument, side, quantity = order["instrument_id"], order["side"], order["quantity"]
+            row = next(item for item in rows if item["instrument_id"] == instrument)
+            submitted_at = datetime.fromisoformat(row["signal_at"])
+            execution = _next_open(row["history_calendar"], submitted_at)
+            if execution.day <= date.fromisoformat(row["signal_session"]):
+                raise ValueError("pending order must execute after the signal session")
+            source = row["signal_provenance"]
+            quality = row["quality_status"]
+            warning = row.get("simulation_warning", "") if quality == "staged_unverified" else ""
+            order_id = uuid5(NAMESPACE_URL,
+                             f"qe-pending:{fingerprint}:{instrument}:{side}")
+            record_pending_order(
+                paper, order_id=order_id, cycle_fingerprint=fingerprint,
+                instrument_id=instrument, side=side, quantity=quantity,
+                signal_session=date.fromisoformat(row["signal_session"]),
+                submitted_at=submitted_at, execution_session=execution.day,
+                calendar=row["history_calendar"], provider=row["provider"],
+                currency=row["currency"], signal_price_eur=signal_prices[instrument],
+                signal_quality=quality, signal_provenance=source,
+                simulation_warning=warning)
+        # Persist an end-of-day valuation from complete observations known at
+        # this cutoff. A cash-only account still gets a daily mark.
+        holdings_context = {}
+        if held_ids:
+            with paper.cursor() as cursor:
+                cursor.execute("""
+                    SELECT DISTINCT ON (instrument_id) instrument_id,provenance
+                    FROM qe_paper_trade
+                    WHERE instrument_id = ANY(%s)
+                    ORDER BY instrument_id,executed_at DESC,event_id DESC
+                """, (list(held_ids),))
+                for instrument, source in cursor.fetchall():
+                    if isinstance(source, str):
+                        source = json.loads(source)
+                    calendar = source.get("calendar")
+                    provider = source.get("provider")
+                    currency = source.get("currency")
+                    if not calendar or not provider or currency not in ("EUR", "USD"):
+                        raise ValueError("held PAPER position lacks mark provenance")
+                    holdings_context[str(instrument)] = {
+                        "calendar": calendar, "provider": provider,
+                        "currency": currency,
+                    }
+        marks = load_daily_marks(mkd, holdings_context, as_of=as_of,
+            allow_staged_simulation=allow_staged_simulation)
+        mark = record_mark(paper, mark_date=marks["mark_date"], as_of=as_of,
+            prices_eur=marks["prices_eur"], provenance=marks["provenance"],
+            quality_status=marks["quality_status"],
+            simulation_warning=marks["simulation_warning"])
+        with paper.cursor() as cursor:
+            cursor.execute("SELECT count(*) FROM qe_paper_pending_order WHERE status='pending'")
+            pending_count = cursor.fetchone()[0]
+        return {"status": "recorded", "cycle_fingerprint": fingerprint,
+                "filled": filled, "new_orders_pending": len(planned),
+                "pending_total": pending_count,
+                "mark": mark,
+                "execution_authorized": False,
+                "data_warning": "SIMULATION ONLY — MKD paper simulation data is not certified"}
