@@ -1,7 +1,6 @@
 """Run a PAPER cycle from a dated, independently approved membership manifest."""
 import argparse
 import json
-import os
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import psycopg
@@ -9,6 +8,7 @@ from .calendar import exchange_sessions
 from .universe import verify_membership
 from .scanner import Candidate, scan, merge_qualified_reports
 from .paper_cycle import run_cycle
+from .paper_authorization import require_isolated_paper_configuration
 
 def main():
     parser=argparse.ArgumentParser()
@@ -16,17 +16,18 @@ def main():
     parser.add_argument("--execution-day",required=True,type=date.fromisoformat)
     parser.add_argument("--execute-paper",action="store_true")
     args=parser.parse_args()
-    if not args.execute_paper or os.environ.get("QE_ENABLE_PAPER")!="1":
+    if not args.execute_paper:
         raise SystemExit("PAPER execution disabled")
+    config = require_isolated_paper_configuration()
     manifest=json.loads(Path(args.manifest).read_text())
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
     day=date.fromisoformat(manifest["as_of"])
     now=datetime.now(timezone.utc)
-    if not day<args.execution_day<=now.date():
-        raise ValueError("invalid execution day")
+    if not day<args.execution_day or args.execution_day!=now.date():
+        raise ValueError("execution must be the current next-session day; backdated PAPER cycles are disabled")
     provider="yahoo"
-    with psycopg.connect(os.environ["MKD_DSN"]) as mkd, psycopg.connect(os.environ["QE_PAPER_DSN"]) as paper:
+    with psycopg.connect(config["mkd_dsn"]) as mkd, psycopg.connect(config["paper_dsn"]) as paper:
         mkd.read_only=True
         mkd.isolation_level=psycopg.IsolationLevel.REPEATABLE_READ
         expected=verify_membership(mkd,manifest,day=day,provider=provider)

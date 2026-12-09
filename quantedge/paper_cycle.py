@@ -9,7 +9,7 @@ from .fill_source import load_fill
 from .fx import eur_rate
 from .reallocation import rebalance
 from .paper_execution import execute_batch
-from .paper_ledger import snapshot
+from .paper_ledger import snapshot, record_mark
 
 def _cycle_fingerprint(report, expected_ids, sessions, as_of, fx_provider, fee, slippage_bps=0):
     """Bind replay to the complete caller-supplied simulation inputs."""
@@ -146,4 +146,22 @@ def run_cycle(mkd, paper, report, expected_ids, sessions, *, as_of, fx_provider,
             order["calendar"]=sessions[order["instrument_id"]]["calendar"]
             order["signal_session"]=next(r["signal_session"] for r in ranked if r["instrument_id"] == order["instrument_id"])
         result=execute_batch(paper,orders,{o["event_id"]:fills[o["instrument_id"]] for o in orders},authorized=True,slippage_bps=slippage_bps)
-        return {"status":"recorded","orders":orders,"results":result}
+        # A committed rebalance must leave a daily portfolio valuation.  The
+        # prices and provenance come from the same qualified next-session fills
+        # already validated for this cycle; no separate or future quote lookup
+        # is performed.  Keeping the mark inside the outer transaction makes a
+        # failed mark roll back both trades and the cycle claim.
+        post_execution = snapshot(paper)
+        held_ids = {row["instrument_id"] for row in post_execution["positions"]}
+        mark_prices = {}
+        mark_provenance = {}
+        for instrument_id in held_ids:
+            fill = fills.get(instrument_id)
+            if fill is None or fill.get("quality_status") != "valid":
+                raise ValueError("qualified execution mark unavailable")
+            mark_prices[instrument_id] = fill["price"]
+            mark_provenance[instrument_id] = fill["provenance"]
+        mark = record_mark(paper, mark_date=date.fromisoformat(str(day)), as_of=as_of,
+                           prices_eur=mark_prices, provenance=mark_provenance,
+                           quality_status="valid")
+        return {"status":"recorded","orders":orders,"results":result,"mark":mark}

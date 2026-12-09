@@ -1,0 +1,32 @@
+"""Fail-closed configuration gate for scheduled PAPER-only execution."""
+from __future__ import annotations
+
+import os
+from psycopg.conninfo import conninfo_to_dict
+
+
+def require_isolated_paper_configuration(environ=None):
+    """Require explicit PAPER opt-in and separate named MKD/PAPER databases.
+
+    The runtime cycle also verifies ``current_database()`` after connecting.
+    This configuration gate prevents accidental execution through a missing,
+    shared, or misnamed DSN before opening either database connection.
+    """
+    env = os.environ if environ is None else environ
+    if env.get("QE_ENABLE_PAPER") != "1":
+        raise ValueError("PAPER execution disabled")
+    if env.get("QE_PAPER_ISOLATED") != "1":
+        raise ValueError("explicit isolated PAPER database required")
+    mkd_dsn, paper_dsn = env.get("MKD_DSN"), env.get("QE_PAPER_DSN")
+    if not mkd_dsn or not paper_dsn:
+        raise ValueError("separate MKD_DSN and QE_PAPER_DSN are required")
+    try:
+        mkd = conninfo_to_dict(mkd_dsn)
+        paper = conninfo_to_dict(paper_dsn)
+    except Exception as exc:
+        raise ValueError("invalid database connection configuration") from exc
+    if (mkd.get("dbname") != "market_data_hub"
+            or paper.get("dbname") != "quantedge_paper"
+            or mkd == paper):
+        raise ValueError("isolated MarketDataHub and QuantEdge PAPER databases required")
+    return {"mkd_dsn": mkd_dsn, "paper_dsn": paper_dsn}
