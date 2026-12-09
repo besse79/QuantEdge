@@ -1,0 +1,346 @@
+import os
+import threading
+import unittest
+import hashlib
+import json
+from datetime import date, datetime, timezone
+from uuid import uuid4
+
+import psycopg
+
+from quantedge.paper_ledger import (initialize, record_pending_order,
+                                    require_observed_paper_schema)
+from quantedge.paper_ledger import confirm_pending_order
+from quantedge.calendar import exchange_sessions
+from quantedge.pending_paper_cycle import run_eod_paper_cycle
+
+
+@unittest.skipUnless(os.environ.get("QE_TEST_PAPER_DSN"), "disposable PostgreSQL required")
+class PendingOrderPostgresTests(unittest.TestCase):
+    def setUp(self):
+        self.order = {
+            "order_id": uuid4(), "cycle_fingerprint": uuid4().hex * 2,
+            "instrument_id": uuid4(), "side": "BUY", "quantity": 2,
+            "signal_session": date(2026, 12, 7),
+            "submitted_at": datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc),
+            "execution_session": date(2026, 12, 8), "calendar": "XPAR",
+            "provider": "yahoo", "currency": "EUR", "signal_price_eur": "100.00",
+            "signal_quality": "staged_unverified",
+            "signal_provenance": {"quality_status": "staged_unverified",
+                                  "source": "MarketDataHub", "revision": 4},
+            "simulation_warning": "SIMULATION ONLY — staged_unverified",
+        }
+        self.cycles = []
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            initialize(connection)
+            connection.execute("TRUNCATE qe_paper_trade,qe_paper_pending_order,qe_paper_observed_cycle,qe_paper_mark")
+            connection.execute("UPDATE qe_paper_account SET cash=500 WHERE id=1")
+
+    def insert(self):
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            return record_pending_order(connection, **self.order)
+
+    def tearDown(self):
+        if not os.environ.get("QE_TEST_PAPER_DSN"):
+            return
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            connection.execute("DELETE FROM qe_paper_pending_order WHERE order_id=%s",
+                               (self.order["order_id"],))
+            for fingerprint in self.cycles:
+                connection.execute("DELETE FROM qe_paper_observed_cycle WHERE cycle_fingerprint=%s",
+                                   (fingerprint,))
+
+    def test_cycle_refuses_pre_migration_schema_then_accepts_explicit_setup(self):
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            connection.execute("DROP TABLE qe_paper_pending_order,qe_paper_observed_cycle")
+            with self.assertRaisesRegex(ValueError, "schema migration required"):
+                require_observed_paper_schema(connection)
+            initialize(connection)
+            require_observed_paper_schema(connection)
+
+    def report_fixture(self):
+        instrument = str(self.order["instrument_id"])
+        signal_day = date(2026, 12, 8)
+        close = exchange_sessions("XPAR", signal_day, signal_day)[0].closes_at
+        signal_at = datetime(2026, 12, 8, 18, 0, tzinfo=timezone.utc)
+        provenance = {"source": "MarketDataHub", "provider": "yahoo",
+            "instrument_id": instrument, "currency": "EUR", "quality_status": "valid",
+            "session_start": signal_day.isoformat(), "session_end": signal_day.isoformat(),
+            "bar_count": 1, "revisions": [{"session_date": signal_day.isoformat(),
+                "revision": 1, "quality_status": "valid",
+                "published_at": close.isoformat(), "first_available_at": signal_at.isoformat()}]}
+        provenance["sha256"] = hashlib.sha256(json.dumps(
+            provenance, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False).encode()).hexdigest()
+        row = {"instrument_id": instrument, "provider": "yahoo", "currency": "EUR",
+            "momentum": 0, "close": 10.0, "trend_50_200": 0,
+            "close_above_sma200": False, "annualized_volatility_63d": 0.1,
+            "max_drawdown_252d": -0.1, "signal_session": signal_day.isoformat(),
+            "signal_at": signal_at.isoformat(), "signal_close": close.isoformat(),
+            "history_calendar": "XPAR", "research_candidate": False,
+            "quality_status": "valid", "signal_provenance": provenance,
+            "paper_simulation_only": False, "certified": False,
+            "paper_eligible": False, "simulation_warning": ""}
+        report = {"ranked": [row], "rejected": [], "unique_candidates": 1,
+            "source": "MKD_PAPER_SIMULATION_HISTORY", "paper_simulation_only": True,
+            "certified": False, "paper_eligible": False}
+        return report, {instrument}, signal_at
+
+    @staticmethod
+    def move_report_to_december_ninth(report):
+        row = report["ranked"][0]
+        row["signal_session"] = "2026-12-09"
+        row["signal_at"] = "2026-12-09T18:00:00+00:00"
+        row["signal_close"] = "2026-12-09T16:30:00+00:00"
+        provenance = row["signal_provenance"]
+        provenance["session_start"] = "2026-12-09"
+        provenance["session_end"] = "2026-12-09"
+        provenance["revisions"][0].update(
+            session_date="2026-12-09", published_at="2026-12-09T16:30:00+00:00",
+            first_available_at="2026-12-09T18:00:00+00:00")
+        provenance["sha256"] = hashlib.sha256(json.dumps(
+            {key: value for key, value in provenance.items() if key != "sha256"},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            allow_nan=False).encode()).hexdigest()
+        return datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)
+
+    def run_report(self, report, expected, as_of):
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            return run_eod_paper_cycle(None, connection, report, expected, as_of=as_of,
+                allow_staged_simulation=False, authorized=True)
+
+    def test_expired_unobserved_pending_order_is_cancelled_and_cash_marked(self):
+        class EmptyCursor:
+            description = None
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def execute(self, *_args): self.description = [type("Column", (), {"name": "x"})()]
+            def fetchmany(self, _count): return []
+
+        class EmptyMarketData:
+            def cursor(self): return EmptyCursor()
+
+        report, expected, as_of = self.report_fixture()
+        self.assertEqual(self.insert(), "recorded")
+        # The queued XPAR open was Dec 8; by the Dec 9 cutoff it must not be
+        # resurrected without complete observed data.
+        as_of = self.move_report_to_december_ninth(report)
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            before_cash = connection.execute(
+                "SELECT cash FROM qe_paper_account WHERE id=1").fetchone()[0]
+            result = run_eod_paper_cycle(EmptyMarketData(), connection, report,
+                expected, as_of=as_of, allow_staged_simulation=False, authorized=True)
+            order = connection.execute(
+                "SELECT status,cancel_reason FROM qe_paper_pending_order WHERE order_id=%s",
+                (self.order["order_id"],)).fetchone()
+            trades = connection.execute(
+                "SELECT count(*) FROM qe_paper_trade WHERE event_id=%s",
+                (self.order["order_id"],)).fetchone()[0]
+            after_cash = connection.execute(
+                "SELECT cash FROM qe_paper_account WHERE id=1").fetchone()[0]
+            mark = connection.execute(
+                "SELECT cash,equity,positions,quality_status FROM qe_paper_mark WHERE mark_date=%s",
+                (as_of.date(),)).fetchone()
+        self.cycles.append(result["cycle_fingerprint"])
+        self.assertEqual(order[0], "cancelled")
+        self.assertEqual(order[1], "execution_session_closed_without_complete_observation")
+        self.assertEqual(trades, 0)
+        self.assertEqual(before_cash, after_cash)
+        self.assertEqual(result["mark"]["status"], "recorded")
+        self.assertEqual(mark[0], before_cash)
+        self.assertEqual(mark[1], before_cash)
+        self.assertEqual(mark[2], [])
+        self.assertEqual(mark[3], "valid")
+
+    def test_eod_confirmed_fill_is_marked_from_same_completed_session(self):
+        from decimal import Decimal
+        execution_session = date(2026, 12, 8)
+        session = exchange_sessions("XPAR", execution_session, execution_session)[0]
+        first_available_at = session.closes_at.replace(minute=40)
+        ingested_at = session.closes_at.replace(minute=42)
+        bar = (Decimal("10"), Decimal("11"), "EUR", "valid",
+               first_available_at, first_available_at, ingested_at, 1)
+        mark_session = exchange_sessions("XPAR", date(2026, 12, 9),
+                                          date(2026, 12, 9))[0]
+        mark_published = mark_session.closes_at.replace(minute=40)
+        mark_ingested = mark_session.closes_at.replace(minute=42)
+
+        class MarketCursor:
+            def __init__(self): self.query = ""
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def execute(self, query, _params): self.query = " ".join(query.split())
+            def fetchmany(self, _count):
+                if "SELECT open, close" in self.query:
+                    return [bar]
+                return [(mark_session.day, Decimal("12"), "EUR", "valid",
+                         mark_published, mark_published, mark_ingested, 1)]
+
+        class MarketData:
+            def cursor(self): return MarketCursor()
+
+        report, expected, _ = self.report_fixture()
+        as_of = self.move_report_to_december_ninth(report)
+        self.assertEqual(self.insert(), "recorded")
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            result = run_eod_paper_cycle(MarketData(), connection, report, expected,
+                as_of=as_of, allow_staged_simulation=False, authorized=True)
+            order = connection.execute(
+                "SELECT status,execution_at,first_available_at,ingested_at,recorded_at "
+                "FROM qe_paper_pending_order WHERE order_id=%s",
+                (self.order["order_id"],)).fetchone()
+            trade = connection.execute(
+                "SELECT count(*),sum(quantity) FROM qe_paper_trade WHERE event_id=%s",
+                (self.order["order_id"],)).fetchone()
+            mark = connection.execute(
+                "SELECT mark_date,cash,equity,positions,quality_status,provenance "
+                "FROM qe_paper_mark WHERE mark_date=%s", (mark_session.day,)).fetchone()
+        self.cycles.append(result["cycle_fingerprint"])
+        self.assertEqual(order[0], "filled")
+        self.assertEqual(order[1], session.opens_at)
+        self.assertEqual(order[2], first_available_at)
+        self.assertEqual(order[3], ingested_at)
+        self.assertEqual(order[4], as_of)
+        self.assertEqual(trade, (1, 2))
+        self.assertEqual(mark[0], mark_session.day)
+        self.assertEqual(mark[1], Decimal("480.00000000"))
+        self.assertEqual(mark[2], Decimal("504.00000000"))
+        self.assertEqual(mark[3][0]["quantity"], 2)
+        self.assertEqual(mark[4], "valid")
+        mark_provenance = mark[5][str(self.order["instrument_id"])]
+        self.assertEqual(mark_provenance["session_date"], mark_session.day.isoformat())
+        self.assertEqual(mark_provenance["ingested_at"], mark_ingested.isoformat())
+
+    def test_eod_cycle_is_idempotent_in_postgresql(self):
+        report, expected, as_of = self.report_fixture()
+        first = self.run_report(report, expected, as_of)
+        second = self.run_report(report, expected, as_of)
+        self.assertEqual(first["status"], "recorded")
+        self.assertEqual(first["new_orders_pending"], 0)
+        self.assertEqual(second["status"], "duplicate")
+        self.assertEqual(second["filled"], [])
+        self.cycles.append(first["cycle_fingerprint"])
+
+    def test_concurrent_eod_cycle_records_one_cycle(self):
+        report, expected, as_of = self.report_fixture()
+        barrier = threading.Barrier(2)
+        results, errors = [], []
+
+        def worker():
+            try:
+                barrier.wait(timeout=10)
+                results.append(self.run_report(report, expected, as_of))
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertCountEqual([item["status"] for item in results],
+                              ["recorded", "duplicate"])
+        self.cycles.append(results[0]["cycle_fingerprint"])
+
+    def test_pending_order_insert_is_idempotent(self):
+        self.assertEqual(self.insert(), "recorded")
+        self.assertEqual(self.insert(), "duplicate")
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            count = connection.execute(
+                "SELECT count(*) FROM qe_paper_pending_order WHERE order_id=%s",
+                (self.order["order_id"],)).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_concurrent_insert_has_one_persisted_pending_order(self):
+        barrier = threading.Barrier(2)
+        results, errors = [], []
+
+        def worker():
+            try:
+                barrier.wait(timeout=10)
+                results.append(self.insert())
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+        self.assertEqual(errors, [])
+        self.assertCountEqual(results, ["recorded", "duplicate"])
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            count = connection.execute(
+                "SELECT count(*) FROM qe_paper_pending_order WHERE order_id=%s",
+                (self.order["order_id"],)).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_fill_uses_open_time_and_keeps_later_observation_and_recording(self):
+        from decimal import Decimal
+        execution_session = date(2026, 12, 8)
+        market_session = exchange_sessions("XPAR", execution_session,
+                                           execution_session)[0]
+        submitted_at = datetime(2026, 12, 7, 18, 0, tzinfo=timezone.utc)
+        first_available_at = market_session.closes_at.replace(minute=40)
+        recorded_at = market_session.closes_at.replace(minute=45)
+        ingested_at = market_session.closes_at.replace(minute=42)
+        order = dict(self.order, signal_quality="valid", signal_provenance={
+            "source": "MarketDataHub", "quality_status": "valid",
+            "instrument_id": str(self.order["instrument_id"]), "currency": "EUR",
+        }, simulation_warning="", submitted_at=submitted_at,
+            execution_session=execution_session)
+        provenance = {
+            "source": "MarketDataHub", "provider": "yahoo",
+            "instrument_id": str(order["instrument_id"]), "currency": "EUR",
+            "quality_status": "valid", "session_date": execution_session.isoformat(),
+            "revision": 1, "published_at": first_available_at.isoformat(),
+            "first_available_at": first_available_at.isoformat(),
+            "ingested_at": ingested_at.isoformat(),
+            "submitted_at": submitted_at.isoformat(),
+            "execution_at": market_session.opens_at.isoformat(),
+            "recorded_at": recorded_at.isoformat(),
+            "execution_mode": "pending_open_confirmed_by_eod",
+            "confirmed_after_execution": True,
+        }
+        observation = {"execution_at": market_session.opens_at,
+            "first_available_at": first_available_at, "ingested_at": ingested_at,
+            "confirmation_recorded_at": recorded_at, "recorded_at": recorded_at,
+            "open_eur": Decimal("10"), "close_eur": Decimal("11"),
+            "quality_status": "valid", "provenance": provenance,
+            "simulation_warning": ""}
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:
+            initialize(connection)
+            old_cash = connection.execute(
+                "SELECT cash FROM qe_paper_account WHERE id=1").fetchone()[0]
+            try:
+                order_id = order["order_id"]
+                self.order = order
+                self.assertEqual(record_pending_order(connection, **order), "recorded")
+                self.assertEqual(confirm_pending_order(connection, order_id, observation),
+                                 "recorded")
+                self.assertEqual(confirm_pending_order(connection, order_id, observation),
+                                 "duplicate")
+                times = connection.execute(
+                    "SELECT executed_at,first_available_at,ingested_at,recorded_at "
+                    "FROM qe_paper_trade WHERE event_id=%s", (order_id,)).fetchone()
+                self.assertEqual(times[0], market_session.opens_at)
+                self.assertEqual(times[1], first_available_at)
+                self.assertEqual(times[2], ingested_at)
+                self.assertEqual(times[3], recorded_at)
+                self.assertLess(times[0], times[1])
+                self.assertLessEqual(times[1], times[2])
+                self.assertLessEqual(times[2], times[3])
+            finally:
+                connection.execute("DELETE FROM qe_paper_trade WHERE event_id=%s",
+                                   (order["order_id"],))
+                connection.execute("DELETE FROM qe_paper_pending_order WHERE order_id=%s",
+                                   (order["order_id"],))
+                connection.execute("UPDATE qe_paper_account SET cash=%s WHERE id=1",
+                                   (old_cash,))
+
+
+if __name__ == "__main__":
+    unittest.main()

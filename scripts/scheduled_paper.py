@@ -13,7 +13,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from quantedge.calendar import exchange_sessions
-from quantedge.paper_authorization import require_isolated_paper_configuration
+from quantedge.paper_authorization import (require_isolated_paper_configuration,
+                                           require_observed_paper_configuration)
 from scripts.scheduled_scanner import wait_for_mkd_success
 
 
@@ -75,6 +76,9 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                         sleep_fn=None, monotonic_fn=None):
     env = os.environ if environ is None else environ
     config = require_isolated_paper_configuration(env)
+    observed_mode = env.get("QE_PAPER_OBSERVED_MODE") == "1"
+    if observed_mode:
+        require_observed_paper_configuration(env)
     now = now or datetime.now(timezone.utc)
     if now.utcoffset() is None:
         raise ValueError("timezone-aware scheduler time required")
@@ -120,7 +124,15 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                 try:
                     raw = path.read_bytes()
                     manifest = json.loads(raw)
-                    execution_day, blocked = _next_execution_day(manifest, now)
+                    if observed_mode:
+                        if manifest.get("membership_verified") is not True:
+                            raise ValueError("membership manifest not independently approved")
+                        manifest_day = date.fromisoformat(manifest["as_of"])
+                        if manifest_day >= now.date() or (now.date() - manifest_day).days > 14:
+                            raise ValueError("approved universe snapshot is outside the current window")
+                        execution_day, blocked = now.astimezone(timezone.utc).date(), None
+                    else:
+                        execution_day, blocked = _next_execution_day(manifest, now)
                 except (OSError, UnicodeDecodeError, json.JSONDecodeError,
                         KeyError, TypeError, ValueError) as exc:
                     last_error = str(exc)
@@ -148,17 +160,21 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                     output.flush()
                     os.fsync(output.fileno())
                 try:
-                    completed = runner([
-                        sys.executable, "-m", "quantedge.cycle_cli",
-                        "--manifest", str(path), "--execution-day", execution_day.isoformat(),
-                        "--execute-paper"], check=True, capture_output=True,
+                    arguments = [sys.executable, "-m", "quantedge.cycle_cli",
+                                 "--manifest", str(path)]
+                    if observed_mode:
+                        arguments.append("--observed-paper")
+                    else:
+                        arguments.extend(["--execution-day", execution_day.isoformat(),
+                                          "--execute-paper"])
+                    completed = runner(arguments, check=True, capture_output=True,
                         text=True, timeout=3600, env=dict(env))
                     result = json.loads(completed.stdout)
                     if result.get("status") not in ("recorded", "duplicate"):
                         raise RuntimeError("cycle CLI returned an unexpected status")
                     state.update(status="success", finished_at=datetime.now(timezone.utc).isoformat(),
                                  result_status=result["status"],
-                                 trade_count=len(result.get("orders", [])),
+                                 trade_count=len(result.get("orders", result.get("filled", []))),
                                  mark=result.get("mark"), execution_authorized=False)
                     _atomic_json(state_path, state)
                     return state

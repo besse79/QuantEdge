@@ -9,6 +9,44 @@ from scripts.scheduled_paper import run_scheduled_paper
 
 
 class ScheduledPaperTests(unittest.TestCase):
+    def test_observed_mode_persists_pending_order_without_same_cycle_fill(self):
+        now = datetime(2026, 12, 8, 14, 5, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            evidence, manifests, state = (root / "evidence", root / "manifests",
+                                          root / "state")
+            evidence.mkdir()
+            manifests.mkdir()
+            (root / "mkd.lock").touch()
+            manifest = {"membership_verified": True, "as_of": "2026-12-07",
+                        "markets": {
+                            "SP500": [{"mic": "XNYS", "currency": "USD"}],
+                            "EURONEXT": [{"mic": "XPAR", "currency": "EUR"}],
+                        }}
+            (manifests / "approved.json").write_text(json.dumps(manifest), encoding="utf-8")
+            env = {
+                "QE_ENABLE_PAPER": "1", "QE_PAPER_ISOLATED": "1",
+                "QE_PAPER_OBSERVED_MODE": "1",
+                "MKD_DSN": "dbname=market_data_hub host=/tmp/mkd port=5432",
+                "QE_PAPER_DSN": "dbname=quantedge_paper host=/tmp/isolated port=55432",
+                "QE_MKD_EVIDENCE_DIR": str(evidence),
+                "QE_MKD_LOCK_FILE": str(root / "mkd.lock"),
+                "QE_PAPER_STATE_DIR": str(state),
+                "QE_APPROVED_MANIFEST_DIR": str(manifests),
+            }
+            runner = unittest.mock.Mock(return_value=unittest.mock.Mock(
+                stdout=json.dumps({"status": "recorded", "filled": [],
+                                   "new_orders_pending": 2}), returncode=0))
+            with patch("scripts.scheduled_paper.wait_for_mkd_success",
+                       return_value={"sha256": "fixture", "success": True}):
+                result = run_scheduled_paper(now=now, environ=env, runner=runner)
+            self.assertEqual(result["status"], "success")
+            self.assertEqual(result["trade_count"], 0)
+            self.assertEqual(result["result_status"], "recorded")
+            args = runner.call_args.args[0]
+            self.assertIn("--observed-paper", args)
+            self.assertNotIn("--execute-paper", args)
+
     def test_cet_1405_blocks_until_xnys_session_close(self):
         # 14:05 CET is 13:05 UTC, well before the XNYS close (21:00 UTC).
         now = datetime(2026, 12, 8, 13, 5, tzinfo=timezone.utc)
