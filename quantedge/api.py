@@ -83,6 +83,37 @@ def read_scheduled_scan_status(state_dir=None):
                 or not isinstance(reasons, dict)
                 or any(type(value) is not int or value < 0 for value in reasons.values())):
             raise HTTPException(503, "Scheduled scanner status is incomplete")
+        observed = market.get("observed_research")
+        if observed is not None:
+            observed_counts = (observed.get("unique_candidates"),
+                               observed.get("ranked_count"),
+                               observed.get("rejected_count")) if isinstance(observed, dict) else ()
+            observed_reasons = observed.get("rejection_reasons", {}) if isinstance(observed, dict) else None
+            observed_qualities = observed.get("quality_statuses", []) if isinstance(observed, dict) else None
+            if (not isinstance(observed, dict)
+                    or not all(type(value) is int and value >= 0 for value in observed_counts)
+                    or observed_counts[0] != observed_counts[1]+observed_counts[2]
+                    or not isinstance(observed_reasons, dict)
+                    or any(type(value) is not int or value < 0 for value in observed_reasons.values())
+                    or not isinstance(observed_qualities, list)
+                    or observed.get("scanner_mode") != "MKD_UNVERIFIED_RESEARCH_ONLY"
+                    or observed.get("paper_eligible") is not False
+                    or observed.get("backtest_eligible") is not False
+                    or observed.get("certified") is not False):
+                raise HTTPException(503, "Scheduled observed research status is incomplete")
+            observed = {
+                "mic": str(observed.get("mic", "")),
+                "end": observed.get("end"), "as_of": observed.get("as_of"),
+                "unique_candidates": observed_counts[0],
+                "ranked_count": observed_counts[1],
+                "rejected_count": observed_counts[2],
+                "rejection_reasons": observed_reasons,
+                "quality_statuses": observed_qualities,
+                "scanner_mode": observed["scanner_mode"],
+                "paper_eligible": False, "backtest_eligible": False,
+                "certified": False,
+                "report_sha256": observed.get("report_sha256"),
+            }
         summary_markets.append({
             "mic": str(market.get("mic", "")),
             "unique_candidates": counts[0],
@@ -91,6 +122,7 @@ def read_scheduled_scan_status(state_dir=None):
             "rejection_reasons": reasons,
             "quality_statuses": market.get("quality_statuses", []),
             "end": market.get("end"),
+            "observed_research": observed,
         })
     return {
         "date_utc": state.get("date_utc"),
@@ -123,7 +155,7 @@ def research(request: ResearchRequest):
     try:
         sessions = exchange_sessions(request.calendar, request.start, request.end)
         with psycopg.connect(os.environ["MKD_DSN"], connect_timeout=5,
-                             options="-c statement_timeout=15000") as connection:
+                             options="-c statement_timeout=15000 -c default_transaction_read_only=on") as connection:
             connection.read_only = True
             connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             result, metrics = run_momentum(connection, instrument_id=request.instrument_id,
@@ -141,7 +173,7 @@ def instruments():
     import psycopg
     try:
         with psycopg.connect(os.environ["MKD_DSN"], connect_timeout=5,
-                             options="-c statement_timeout=15000") as connection:
+                             options="-c statement_timeout=15000 -c default_transaction_read_only=on") as connection:
             connection.read_only = True
             with connection.cursor() as cursor:
                 cursor.execute("""
@@ -224,7 +256,8 @@ def scan_markets():
             connection.read_only = True
             with connection.cursor() as cursor:
                 cursor.execute("""
-                    SELECT x.mic, COUNT(DISTINCT i.id)::int AS active_instruments
+                    SELECT x.mic, COUNT(DISTINCT i.id)::int AS active_instruments,
+                           COUNT(DISTINCT (i.id, x.provider, x.currency))::int AS active_scan_candidates
                     FROM public.instruments i JOIN public.instrument_identifiers x
                       ON x.instrument_id=i.id
                     WHERE i.status='active' AND i.asset_type IN ('equity','stock')
@@ -234,12 +267,17 @@ def scan_markets():
                 """)
                 rows = cursor.fetchall()
         if not rows or any(not isinstance(mic, str) or not re.fullmatch(r"[A-Z0-9]{4}", mic)
-                           or type(count) is not int or count < 1 for mic, count in rows):
+                           or type(count) is not int or count < 1
+                           or type(candidates) is not int or candidates < count
+                           for mic, count, candidates in rows):
             raise HTTPException(503, "MarketDataHub active market universe is empty or invalid")
         return {"source": "MarketDataHub", "scope": "active_yahoo_equities_EUR_USD",
-                "markets": [{"mic": mic, "active_instruments": count} for mic, count in rows],
+                "markets": [{"mic": mic, "active_instruments": count,
+                             "active_scan_candidates": candidates}
+                            for mic, count, candidates in rows],
                 "market_count": len(rows),
-                "active_market_instruments": sum(count for _, count in rows)}
+                "active_market_instruments": sum(count for _, count, _ in rows),
+                "active_scan_candidates": sum(candidates for _, _, candidates in rows)}
     except HTTPException:
         raise
     except (KeyError, psycopg.Error):
@@ -268,7 +306,7 @@ def daily_scan(request: ScanRequest):
         if start>session.day or (session.day-start).days>1096:
             raise ValueError("invalid scan history range")
         with psycopg.connect(os.environ["MKD_DSN"], connect_timeout=5,
-                             options="-c statement_timeout=15000") as connection:
+                             options="-c statement_timeout=15000 -c default_transaction_read_only=on") as connection:
             connection.read_only = True
             connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             with connection.cursor() as cursor:
@@ -290,6 +328,58 @@ def daily_scan(request: ScanRequest):
             return report
     except (ValueError, KeyError):
         raise HTTPException(422, "Invalid scan or unavailable session") from None
+    except psycopg.Error:
+        raise HTTPException(503, "MarketDataHub unavailable") from None
+
+@app.post("/research-scan")
+def observed_research_scan(request: ScanRequest):
+    """Rank complete MKD legacy/staged observations for research only."""
+    from .scanner import Candidate, scan_observed
+    import psycopg
+    now = datetime.now(timezone.utc)
+    if ((request.start is not None and request.end is not None and request.start > request.end)
+            or (request.end is not None and request.end >= now.date())
+            or (request.start is not None and request.end is not None
+                and (request.end-request.start).days > 1096)):
+        raise HTTPException(422, "Invalid observed research range")
+    try:
+        calendar_rows = exchange_sessions(request.mic, now.date()-timedelta(days=14), now.date()-timedelta(days=1))
+        completed = [session for session in calendar_rows if session.cutoff <= now]
+        if not completed:
+            raise ValueError("no prior completed exchange session is available")
+        session = next((x for x in completed if x.day == request.end), None) if request.end else completed[-1]
+        if session is None:
+            raise ValueError("requested date is not a prior completed exchange session")
+        start = request.start or session.day-timedelta(days=550)
+        if start > session.day or (session.day-start).days > 1096:
+            raise ValueError("invalid observed research history range")
+        with psycopg.connect(os.environ["MKD_DSN"], connect_timeout=5,
+                             options="-c statement_timeout=15000 -c default_transaction_read_only=on") as connection:
+            connection.read_only = True
+            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT DISTINCT i.id, x.provider, x.currency
+                    FROM public.instruments i JOIN public.instrument_identifiers x
+                    ON x.instrument_id=i.id
+                    WHERE i.status='active' AND i.asset_type IN ('equity','stock')
+                      AND x.provider='yahoo' AND x.mic=%s
+                      AND x.currency IN ('EUR','USD')
+                      AND x.valid_from <= %s AND (x.valid_to IS NULL OR x.valid_to > %s)
+                    ORDER BY i.id, x.provider, x.currency
+                """, (request.mic, session.cutoff, session.cutoff))
+                candidates = [Candidate(str(i), provider, currency)
+                              for i, provider, currency in cursor.fetchall()]
+        report = scan_observed(candidates, start=start, end=session.day,
+                               as_of=now, calendar_name=request.mic)
+        report.update({"as_of": now.isoformat(), "end": session.day.isoformat(),
+                       "market": request.mic,
+                       "scanner_mode": "MKD_UNVERIFIED_RESEARCH_ONLY",
+                       "certified": False, "backtest_eligible": False,
+                       "paper_eligible": False, "research_only": True})
+        return report
+    except (ValueError, KeyError):
+        raise HTTPException(422, "Invalid observed research scan or unavailable session") from None
     except psycopg.Error:
         raise HTTPException(503, "MarketDataHub unavailable") from None
 

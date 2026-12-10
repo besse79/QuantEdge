@@ -172,6 +172,53 @@ def _summarize_scan(mic, report, *, now):
             "scanner_mode": report["scanner_mode"], "paper_eligible": False}
 
 
+def _summarize_observed_research(mic, report, *, now):
+    if (report.get("source") != "MKD_MIXED_RESEARCH"
+            or report.get("scanner_mode") != "MKD_UNVERIFIED_RESEARCH_ONLY"
+            or report.get("paper_eligible") is not False
+            or report.get("backtest_eligible") is not False
+            or report.get("certified") is not False
+            or report.get("research_only") is not True):
+        raise RuntimeError(f"{mic} observed scan did not retain the unverified research contract")
+    try:
+        end = date.fromisoformat(report["end"])
+        as_of = datetime.fromisoformat(report["as_of"])
+    except (KeyError, TypeError, ValueError):
+        raise RuntimeError(f"{mic} observed scan has no valid session/provenance date") from None
+    if (end >= now.astimezone(timezone.utc).date()
+            or as_of.utcoffset() is None or as_of > now):
+        raise RuntimeError(f"{mic} observed scan contains a future or same-day bar")
+    ranked, rejected = report.get("ranked"), report.get("rejected")
+    unique = report.get("unique_candidates")
+    if (not isinstance(ranked, list) or not isinstance(rejected, list)
+            or type(unique) is not int or unique != len(ranked)+len(rejected)):
+        raise RuntimeError(f"{mic} observed scan candidate counts are inconsistent")
+    for row in ranked:
+        provenance = row.get("signal_provenance") if isinstance(row, dict) else None
+        if (not isinstance(row, dict)
+                or row.get("paper_eligible") is not False
+                or row.get("backtest_eligible") is not False
+                or row.get("certified") is not False
+                or row.get("research_only") is not True
+                or not isinstance(row.get("research_warning"), str)
+                or "RESEARCH ONLY" not in row["research_warning"]
+                or not isinstance(provenance, dict)
+                or provenance.get("point_in_time_verified") is not False
+                or provenance.get("paper_eligible") is not False
+                or not isinstance(provenance.get("bars_sha256"), str)
+                or len(provenance["bars_sha256"]) != 64):
+            raise RuntimeError(f"{mic} observed scan contains an unsafe ranked row")
+    return {"mic": mic, "end": end.isoformat(), "as_of": as_of.isoformat(),
+            "unique_candidates": unique, "ranked_count": len(ranked),
+            "rejected_count": len(rejected),
+            "rejection_reasons": dict(sorted(Counter(
+                row.get("reason_code", "unknown") for row in rejected).items())),
+            "quality_statuses": sorted({str(row.get("quality_status"))
+                                         for row in ranked+rejected}),
+            "scanner_mode": report["scanner_mode"], "paper_eligible": False,
+            "backtest_eligible": False, "certified": False}
+
+
 def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                    timer_unit="mkd-daily-eod.timer", service_unit="mkd-daily-eod.service",
                    markets=None, now=None, wait_seconds=5400, poll_seconds=15,
@@ -250,27 +297,53 @@ def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                         if not isinstance(item, dict):
                             raise RuntimeError("MKD market universe contains an invalid entry")
                         mic, count = item.get("mic"), item.get("active_instruments")
+                        candidate_count = item.get("active_scan_candidates")
                         if (not isinstance(mic, str) or not MARKET_MIC_RE.fullmatch(mic)
-                                or type(count) is not int or count < 1 or mic in counts):
+                                or type(count) is not int or count < 1
+                                or type(candidate_count) is not int or candidate_count < count
+                                or mic in counts):
                             raise RuntimeError("MKD market universe contains invalid or duplicate MICs")
                         resolved.append(mic)
-                        counts[mic] = count
+                        counts[mic] = {"active_instruments": count,
+                                       "active_scan_candidates": candidate_count}
                     total = universe.get("active_market_instruments")
+                    total_candidates = universe.get("active_scan_candidates")
                     if (resolved != sorted(resolved) or universe.get("market_count") != len(resolved)
-                            or type(total) is not int or total != sum(counts.values())):
+                            or type(total) is not int
+                            or total != sum(item["active_instruments"] for item in counts.values())
+                            or type(total_candidates) is not int
+                            or total_candidates != sum(item["active_scan_candidates"]
+                                                       for item in counts.values())):
                         raise RuntimeError("MKD market universe counts or ordering are inconsistent")
                     markets = tuple(resolved)
                     state["mkd_universe"] = {"scope": universe["scope"],
                                                "market_count": len(markets),
                                                "active_market_instruments": total,
+                                               "active_scan_candidates": total_candidates,
                                                "active_instruments_by_market": counts}
                 state["scan_reports"] = {}
+                state["observed_research_reports"] = {}
                 for mic in markets:
                     report = _request_json(opener, api_base, "/scan", payload={"mic": mic})
                     summary = _summarize_scan(mic, report, now=scan_now)
+                    expected_candidates = state.get("mkd_universe", {}).get(
+                        "active_instruments_by_market", {}).get(mic, {}).get(
+                            "active_scan_candidates")
+                    if expected_candidates is not None and summary["unique_candidates"] != expected_candidates:
+                        raise RuntimeError(f"{mic} qualified scan does not reconcile with the MKD candidate universe")
                     summary["report_sha256"] = hashlib.sha256(_json_bytes(report)).hexdigest()
+                    observed = _request_json(opener, api_base, "/research-scan",
+                                             payload={"mic": mic}, timeout=600)
+                    observed_summary = _summarize_observed_research(
+                        mic, observed, now=scan_now)
+                    if expected_candidates is not None and observed_summary["unique_candidates"] != expected_candidates:
+                        raise RuntimeError(f"{mic} observed scan does not reconcile with the MKD candidate universe")
+                    observed_summary["report_sha256"] = hashlib.sha256(
+                        _json_bytes(observed)).hexdigest()
+                    summary["observed_research"] = observed_summary
                     state["markets"].append(summary)
                     state["scan_reports"][mic] = report
+                    state["observed_research_reports"][mic] = observed
                     _atomic_replace(state_path, state)
             state["status"] = "success"
             state["finished_at"] = datetime.now(timezone.utc).isoformat()

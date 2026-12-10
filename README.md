@@ -133,8 +133,9 @@ The optional EUR valuation also reports strategy and benchmark return, drawdown,
 ## Read-only automatic scanner
 
 The optional `scripts.scheduled_scanner` process calls only `GET /health`,
-`GET /scan-markets`, and `POST /scan`; it never opens the PAPER DSN or calls a
-portfolio, ledger, or order route. `GET /scan-markets` reads MKD's active Yahoo
+`GET /scan-markets`, and the read-only `POST /scan` and `POST /research-scan`
+routes; it never opens the PAPER DSN or calls a portfolio, ledger, or order
+route. `GET /scan-markets` reads MKD's active Yahoo
 equity/stock identities in EUR/USD and returns the current MIC set, so every
 scheduled run follows the full active market universe instead of a fixed list.
 Unsupported, duplicate, or inconsistent MIC/count responses fail closed before
@@ -155,10 +156,21 @@ Before scanning, the process takes a nonblocking shared lock on MKD's existing
 status check. A private per-day claim and global lock prevent duplicate or
 concurrent scans. A failed or interrupted claim is not retried automatically that
 day; it remains visible for review. Each successful state record contains the MKD
-report hash, each complete API scanner response with a digest, session per market,
+report hash, both scanner responses with digests, session per market,
 ranked/rejected counts, quality/exclusion reasons, and explicit zero PAPER
-calls/ledger writes. It does not store or promote staged data.
+calls/ledger writes. The qualified scanner excludes unverified bars. The separate
+research scanner may rank legacy/staged bars only when every expected exchange
+session exists and the observed endpoint's source and quality flags match. Its
+derived scores retain per-instrument provenance hashes and explicit
+`certified=false`, `backtest_eligible=false`, and `paper_eligible=false` flags;
+no raw OHLC rows are copied into scheduler state and the report cannot enter the
+qualified backtest or PAPER routes. It never certifies or promotes data.
 `QE_ENABLE_PAPER=0` is fixed in the unit.
+
+The scanner UI exposes the same distinction: “Scanner les données qualifiées”
+uses only MKD-qualified history; “Recherche non certifiée” is current research
+only and displays the data-quality mix and provenance SHA-256. The latter is not
+an input to the backtest or PAPER portfolio.
 
 After deploying a validated release, copy both unit templates to
 `~/.config/systemd/user/`, verify them with `systemd-analyze --user verify`, and

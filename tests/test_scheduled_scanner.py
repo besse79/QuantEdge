@@ -117,6 +117,21 @@ class ScheduledScannerTests(unittest.TestCase):
             requests.append((request.method, request.full_url, timeout))
             if request.full_url.endswith("/health"):
                 return Response({"status": "ok", "mode": "research_only"})
+            if request.full_url.endswith("/research-scan"):
+                return Response({"source": "MKD_MIXED_RESEARCH",
+                    "scanner_mode": "MKD_UNVERIFIED_RESEARCH_ONLY",
+                    "certified": False, "backtest_eligible": False,
+                    "paper_eligible": False, "research_only": True,
+                    "research_warning": "RESEARCH ONLY — unverified bars",
+                    "end": "2026-12-07", "as_of": "2026-12-08T14:35:00+00:00",
+                    "unique_candidates": 2,
+                    "ranked": [{"instrument_id": "a", "paper_eligible": False,
+                        "backtest_eligible": False, "certified": False,
+                        "research_only": True, "research_warning": "RESEARCH ONLY",
+                        "signal_provenance": {"point_in_time_verified": False,
+                            "paper_eligible": False, "bars_sha256": "a"*64}}],
+                    "rejected": [{"reason_code": "history_incomplete",
+                                   "quality_status": None}]})
             mic = json.loads(request.data)["mic"]
             return Response({"scanner_mode": "MKD_QUALIFIED_ONLY", "paper_eligible": False,
                              "end": "2026-12-07", "as_of": "2026-12-08T14:30:00+00:00",
@@ -136,7 +151,7 @@ class ScheduledScannerTests(unittest.TestCase):
         result = run_daily_scan(**args)
         self.assertEqual(result["status"], "success")
         self.assertEqual([request[1].rsplit("/", 1)[-1] for request in requests],
-                         ["health", "scan", "scan"])
+                         ["health", "scan", "research-scan", "scan", "research-scan"])
         self.assertTrue(all("paper" not in request[1] for request in requests))
         state = json.loads(Path(result["state"]).read_text())
         self.assertEqual(state["paper_calls"], 0)
@@ -145,37 +160,53 @@ class ScheduledScannerTests(unittest.TestCase):
                          {"data_quality": 1, "history_incomplete": 1})
         self.assertEqual(state["scan_reports"]["XNAS"]["rejected"][0]["quality_status"],
                          "staged_unverified")
+        self.assertEqual(state["observed_research_reports"]["XNAS"]["source"],
+                         "MKD_MIXED_RESEARCH")
+        self.assertEqual(state["markets"][0]["observed_research"]["ranked_count"], 1)
+        self.assertFalse(state["markets"][0]["observed_research"]["paper_eligible"])
         self.assertEqual(len(state["markets"][0]["report_sha256"]), 64)
         duplicate = run_daily_scan(**args)
         self.assertEqual(duplicate["status"], "duplicate_skipped")
-        self.assertEqual(len(requests), 3)
+        self.assertEqual(len(requests), 5)
 
     def test_default_scan_resolves_and_scans_every_current_mkd_market(self):
         self.write_report()
         requests=[]
-        markets=[{"mic":"XATH","active_instruments":10},
-                 {"mic":"XNAS","active_instruments":159}]
+        markets=[{"mic":"XATH","active_instruments":1,"active_scan_candidates":1},
+                 {"mic":"XNAS","active_instruments":1,"active_scan_candidates":1}]
         def opener(request,timeout):
             path=request.full_url.rsplit("/",1)[-1]
             requests.append(path)
             if path=="health":return Response({"status":"ok","mode":"research_only"})
             if path=="scan-markets":
                 return Response({"source":"MarketDataHub","scope":"active_yahoo_equities_EUR_USD",
-                                 "markets":markets,"market_count":2,"active_market_instruments":169})
+                                 "markets":markets,"market_count":2,"active_market_instruments":2,
+                                 "active_scan_candidates":2})
+            if path=="research-scan":
+                mic=json.loads(request.data)["mic"]
+                return Response({"source":"MKD_MIXED_RESEARCH",
+                    "scanner_mode":"MKD_UNVERIFIED_RESEARCH_ONLY",
+                    "certified":False,"backtest_eligible":False,"paper_eligible":False,
+                    "research_only":True,"end":"2026-12-07",
+                    "as_of":"2026-12-08T14:35:00+00:00","market":mic,
+                    "unique_candidates":1,"ranked":[],"rejected":[{"reason_code":"history_incomplete"}]})
             mic=json.loads(request.data)["mic"]
             return Response({"scanner_mode":"MKD_QUALIFIED_ONLY","paper_eligible":False,
                              "end":"2026-12-07","as_of":"2026-12-08T14:30:00+00:00",
-                             "unique_candidates":0,"ranked":[],"rejected":[],"market":mic})
+                             "unique_candidates":1,"ranked":[],
+                             "rejected":[{"reason_code":"history_incomplete"}],"market":mic})
         result=run_daily_scan(api_base="http://127.0.0.1:8012",evidence_dir=self.evidence,
             state_dir=self.state,mkd_lock_path=self.mkd_lock,timer_unit="mkd-daily-eod.timer",
             service_unit="mkd-daily-eod.service",now=self.now,wait_seconds=1,
             runner=self.runner(),opener=opener,sleep_fn=lambda _:None,monotonic_fn=lambda:0,
             now_fn=lambda:datetime(2026,12,8,14,35,tzinfo=timezone.utc))
         self.assertEqual(result["status"],"success")
-        self.assertEqual(requests,["health","scan-markets","scan","scan"])
+        self.assertEqual(requests,["health","scan-markets","scan","research-scan",
+                                   "scan","research-scan"])
         state=json.loads(Path(result["state"]).read_text())
         self.assertEqual([market["mic"] for market in state["markets"]],["XATH","XNAS"])
-        self.assertEqual(state["mkd_universe"]["active_market_instruments"],169)
+        self.assertEqual(state["mkd_universe"]["active_market_instruments"],2)
+        self.assertEqual(state["mkd_universe"]["active_scan_candidates"],2)
         self.assertEqual(state["paper_calls"],0)
         self.assertEqual(state["ledger_writes"],0)
 
@@ -208,8 +239,10 @@ class ScheduledScannerTests(unittest.TestCase):
             requested.append(path)
             if path=="health":return Response({"status":"ok","mode":"research_only"})
             return Response({"source":"MarketDataHub","scope":"active_yahoo_equities_EUR_USD",
-                             "markets":[{"mic":"XATH","active_instruments":10}],
-                             "market_count":1,"active_market_instruments":11})
+                             "markets":[{"mic":"XATH","active_instruments":10,
+                                         "active_scan_candidates":10}],
+                             "market_count":1,"active_market_instruments":11,
+                             "active_scan_candidates":10})
         with self.assertRaisesRegex(RuntimeError,"counts or ordering are inconsistent"):
             run_daily_scan(api_base="http://127.0.0.1:8012",evidence_dir=self.evidence,
                 state_dir=self.state,mkd_lock_path=self.mkd_lock,timer_unit="mkd-daily-eod.timer",
