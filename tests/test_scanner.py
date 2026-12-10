@@ -2,9 +2,75 @@ import unittest
 from datetime import date, timedelta, datetime, timezone
 from unittest.mock import MagicMock, patch
 from quantedge.backtest import Bar
-from quantedge.scanner import Candidate, scan
+from quantedge.scanner import Candidate, scan, scan_observed
 
 class ScannerTests(unittest.TestCase):
+    @patch("quantedge.scanner.factor_snapshot", return_value={
+        "momentum_12_1": 0.1, "trend_50_200": 0.02,
+        "close_above_sma200": True, "annualized_volatility_63d": 0.15,
+        "max_drawdown_252d": -0.1,
+    })
+    @patch("quantedge.mkd_observations.research_history")
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_observed_scan_ranks_complete_unverified_data_with_trace_only(self, calendar, history, factors):
+        from quantedge.mkd_backtest import Session
+        days = [date(2025, 1, 2), date(2025, 1, 3)]
+        sessions = [Session(day,
+            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc),
+            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)+timedelta(hours=19),
+            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)+timedelta(hours=17))
+            for day in days]
+        calendar.return_value = sessions
+        candidate = Candidate("00000000-0000-0000-0000-000000000001", "yahoo", "EUR")
+        history.return_value = {
+            "instrument_id": candidate.instrument_id, "source": "MKD_MIXED_RESEARCH",
+            "point_in_time_verified": False, "backtest_eligible": False,
+            "paper_eligible": False, "items": [
+                {"date": days[0].isoformat(), "close": 10.0,
+                 "quality_status": "legacy_unverified"},
+                {"date": days[1].isoformat(), "close": 11.0,
+                 "quality_status": "staged_unverified"},
+            ]}
+        as_of = datetime(2025, 1, 4, 12, tzinfo=timezone.utc)
+        report = scan_observed([candidate], start=days[0], end=days[1],
+                               as_of=as_of, calendar_name="XPAR")
+        self.assertEqual(report["source"], "MKD_MIXED_RESEARCH")
+        self.assertFalse(report["certified"])
+        self.assertFalse(report["backtest_eligible"])
+        self.assertFalse(report["paper_eligible"])
+        row = report["ranked"][0]
+        self.assertEqual(row["quality_status_counts"], {
+            "legacy_unverified": 1, "staged_unverified": 1})
+        self.assertFalse(row["certified"])
+        self.assertFalse(row["paper_eligible"])
+        self.assertIn("RESEARCH ONLY", row["research_warning"])
+        self.assertEqual(len(row["signal_provenance"]["bars_sha256"]), 64)
+        self.assertEqual(len(row["signal_provenance"]["sha256"]), 64)
+        factors.assert_called_once()
+
+    @patch("quantedge.scanner.factor_snapshot")
+    @patch("quantedge.mkd_observations.research_history")
+    @patch("quantedge.calendar.exchange_sessions")
+    def test_observed_scan_rejects_missing_calendar_sessions(self, calendar, history, factors):
+        from quantedge.mkd_backtest import Session
+        days = [date(2025, 1, 2), date(2025, 1, 3)]
+        calendar.return_value = [Session(day,
+            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc),
+            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)+timedelta(hours=19),
+            datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)+timedelta(hours=17))
+            for day in days]
+        candidate = Candidate("00000000-0000-0000-0000-000000000001", "yahoo", "EUR")
+        history.return_value = {"instrument_id": candidate.instrument_id,
+            "source": "MKD_MIXED_RESEARCH", "point_in_time_verified": False,
+            "backtest_eligible": False, "paper_eligible": False, "items": [
+                {"date": days[1].isoformat(), "close": 11.0,
+                 "quality_status": "staged_unverified"}]}
+        report = scan_observed([candidate], start=days[0], end=days[1],
+            as_of=datetime(2025, 1, 4, 12, tzinfo=timezone.utc), calendar_name="XPAR")
+        self.assertEqual(report["ranked"], [])
+        self.assertIn("incomplete exchange-calendar", report["rejected"][0]["reason"])
+        factors.assert_not_called()
+
     @patch("quantedge.scanner.factor_snapshot", return_value={
         "momentum_12_1": 0.1,
         "trend_50_200": 0.02,

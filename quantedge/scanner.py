@@ -1,11 +1,12 @@
 """Deterministic cross-sectional momentum scanner; no orders or writes."""
 from dataclasses import dataclass
 from math import isfinite
-from datetime import date, datetime
+from collections import Counter
+from datetime import date, datetime, timezone
 import hashlib
 import json
 from .mkd_history import load_history
-from .factors import Observation, factor_snapshot, momentum_score
+from .factors import Observation, factor_snapshot
 
 @dataclass(frozen=True)
 class Candidate:
@@ -90,27 +91,103 @@ def scan(connection, candidates, *, start, end, as_of, session_close, calendar_n
             "source":"MKD_QUALIFIED_HISTORY",
             "paper_eligible":False}
 
-def scan_observed(candidates, *, start, end, as_of):
-    """Current research only; insufficient observed history is explicitly rejected."""
+def scan_observed(candidates, *, start, end, as_of, calendar_name):
+    """Rank complete current histories for research without qualifying their source.
+
+    Legacy and staged observations stay explicitly unverified. These rows are
+    never eligible for historical backtests, PAPER, or live execution.
+    """
     from .mkd_observations import research_history
+    from .calendar import exchange_sessions
     from urllib.error import URLError
+    candidates = tuple(candidates)
+    if (type(start) is not date or type(end) is not date or start > end
+            or not isinstance(as_of, datetime) or as_of.utcoffset() is None
+            or end >= as_of.date() or as_of > datetime.now(timezone.utc)):
+        raise ValueError("invalid observed research cutoff")
+    if not isinstance(calendar_name, str) or not calendar_name:
+        raise ValueError("exchange calendar required for observed research")
+    sessions = exchange_sessions(calendar_name, start, end)
+    if not sessions or sessions[-1].day != end:
+        raise ValueError("observed research end is not a completed exchange session")
+    expected_days = tuple(session.day for session in sessions)
+    session_close = sessions[-1].closes_at
+    if session_close > as_of:
+        raise ValueError("observed research session is not closed at its cutoff")
     ranked, rejected = [], []
-    for candidate in dict.fromkeys(candidates):
+    unique = tuple(dict.fromkeys(candidates))
+    for candidate in unique:
         try:
             if candidate.provider != "yahoo":
                 raise ValueError("unsupported observation provider")
+            if candidate.currency not in ("EUR", "USD"):
+                raise ValueError("unsupported research currency")
             doc = research_history(candidate.instrument_id,currency=candidate.currency,start=start,end=end,as_of=as_of)
+            if (doc.get("instrument_id") != candidate.instrument_id
+                    or doc.get("source") != "MKD_MIXED_RESEARCH"
+                    or doc.get("point_in_time_verified") is not False
+                    or doc.get("backtest_eligible") is not False
+                    or doc.get("paper_eligible") is not False):
+                raise ValueError("unexpected unverified research provenance")
             rows = doc["items"]
             if not rows or rows[-1]["date"] != end.isoformat():
                 raise ValueError("missing latest session")
-            score = momentum_score([Observation(r["date"],float(r["close"])) for r in rows],end.isoformat())["momentum_12_1"]
+            days = tuple(date.fromisoformat(row["date"]) for row in rows)
+            if days != expected_days:
+                raise ValueError("incomplete exchange-calendar research history")
+            qualities = Counter(row.get("quality_status") for row in rows)
+            if not qualities or not set(qualities) <= {"legacy_unverified", "staged_unverified"}:
+                raise ValueError("ineligible research quality status")
+            factors = factor_snapshot(
+                [Observation(r["date"],float(r["close"])) for r in rows], end.isoformat())
+            score = factors["momentum_12_1"]
             if not isfinite(score):
                 raise ValueError("nonfinite momentum")
-            ranked.append(dict(instrument_id=candidate.instrument_id,currency=candidate.currency,provider="yahoo",momentum=score,close=float(rows[-1]["close"]),research_candidate=score>0,paper_eligible=False))
+            source_rows = json.dumps(rows, sort_keys=True, separators=(",", ":"),
+                                     ensure_ascii=False, allow_nan=False).encode()
+            provenance = {
+                "source": "MarketDataHub", "provider": candidate.provider,
+                "instrument_id": candidate.instrument_id, "currency": candidate.currency,
+                "universe_calendar": calendar_name, "session_start": start.isoformat(),
+                "session_end": end.isoformat(), "signal_close": session_close.isoformat(),
+                "as_of": as_of.isoformat(), "bar_count": len(rows),
+                "quality_status_counts": dict(sorted(qualities.items())),
+                "point_in_time_verified": False, "backtest_eligible": False,
+                "paper_eligible": False,
+                "bars_sha256": hashlib.sha256(source_rows).hexdigest(),
+            }
+            provenance["sha256"] = hashlib.sha256(json.dumps(
+                provenance, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+            ranked.append(dict(
+                instrument_id=candidate.instrument_id, currency=candidate.currency,
+                provider=candidate.provider, momentum=score, close=float(rows[-1]["close"]),
+                trend_50_200=factors["trend_50_200"],
+                close_above_sma200=factors["close_above_sma200"],
+                annualized_volatility_63d=factors["annualized_volatility_63d"],
+                max_drawdown_252d=factors["max_drawdown_252d"],
+                signal_session=end.isoformat(), signal_at=as_of.isoformat(),
+                signal_close=session_close.isoformat(), history_calendar=calendar_name,
+                research_candidate=score > 0, quality_status="unverified_mixed",
+                quality_status_counts=dict(sorted(qualities.items())),
+                signal_provenance=provenance, certified=False,
+                backtest_eligible=False, paper_eligible=False,
+                research_only=True,
+                research_warning=("RESEARCH ONLY — données legacy_unverified et/ou "
+                    "staged_unverified; source non certifiée, exclusion des backtests "
+                    "et du portefeuille PAPER.")))
         except (ValueError, URLError, KeyError) as exc:
             rejected.append(_rejection(candidate, exc, source="MarketDataHub research observations"))
-    ranked.sort(key=lambda r:(-r["momentum"],r["instrument_id"]))
-    return dict(ranked=ranked,rejected=rejected,source="MKD_MIXED_RESEARCH",paper_eligible=False)
+    ranked.sort(key=lambda r:(-r["momentum"],-r["trend_50_200"],
+                              r["annualized_volatility_63d"],-r["max_drawdown_252d"],
+                              r["instrument_id"]))
+    return dict(ranked=ranked,rejected=rejected,
+                unique_candidates=len(unique),
+                source="MKD_MIXED_RESEARCH", scanner_mode="MKD_UNVERIFIED_RESEARCH_ONLY",
+                certified=False, backtest_eligible=False, paper_eligible=False,
+                research_only=True,
+                research_warning=("RESEARCH ONLY — legacy_unverified/staged_unverified "
+                    "bars remain unverified; no historical backtest or PAPER use."))
 
 def merge_qualified_reports(reports):
     """Combine scanner results without promoting research-only sources."""
