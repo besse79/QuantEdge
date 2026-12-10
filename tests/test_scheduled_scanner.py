@@ -150,6 +150,78 @@ class ScheduledScannerTests(unittest.TestCase):
         self.assertEqual(duplicate["status"], "duplicate_skipped")
         self.assertEqual(len(requests), 3)
 
+    def test_default_scan_resolves_and_scans_every_current_mkd_market(self):
+        self.write_report()
+        requests=[]
+        markets=[{"mic":"XATH","active_instruments":10},
+                 {"mic":"XNAS","active_instruments":159}]
+        def opener(request,timeout):
+            path=request.full_url.rsplit("/",1)[-1]
+            requests.append(path)
+            if path=="health":return Response({"status":"ok","mode":"research_only"})
+            if path=="scan-markets":
+                return Response({"source":"MarketDataHub","scope":"active_yahoo_equities_EUR_USD",
+                                 "markets":markets,"market_count":2,"active_market_instruments":169})
+            mic=json.loads(request.data)["mic"]
+            return Response({"scanner_mode":"MKD_QUALIFIED_ONLY","paper_eligible":False,
+                             "end":"2026-12-07","as_of":"2026-12-08T14:30:00+00:00",
+                             "unique_candidates":0,"ranked":[],"rejected":[],"market":mic})
+        result=run_daily_scan(api_base="http://127.0.0.1:8012",evidence_dir=self.evidence,
+            state_dir=self.state,mkd_lock_path=self.mkd_lock,timer_unit="mkd-daily-eod.timer",
+            service_unit="mkd-daily-eod.service",now=self.now,wait_seconds=1,
+            runner=self.runner(),opener=opener,sleep_fn=lambda _:None,monotonic_fn=lambda:0,
+            now_fn=lambda:datetime(2026,12,8,14,35,tzinfo=timezone.utc))
+        self.assertEqual(result["status"],"success")
+        self.assertEqual(requests,["health","scan-markets","scan","scan"])
+        state=json.loads(Path(result["state"]).read_text())
+        self.assertEqual([market["mic"] for market in state["markets"]],["XATH","XNAS"])
+        self.assertEqual(state["mkd_universe"]["active_market_instruments"],169)
+        self.assertEqual(state["paper_calls"],0)
+        self.assertEqual(state["ledger_writes"],0)
+
+    def test_default_scan_rejects_bad_or_incomplete_mkd_universe_before_scan(self):
+        self.write_report()
+        requested=[]
+        def opener(request,timeout):
+            path=request.full_url.rsplit("/",1)[-1]
+            requested.append(path)
+            if path=="health":return Response({"status":"ok","mode":"research_only"})
+            return Response({"source":"MarketDataHub","scope":"active_yahoo_equities_EUR_USD",
+                             "markets":[{"mic":"XATH","active_instruments":0}]})
+        with self.assertRaisesRegex(RuntimeError,"invalid or duplicate MICs"):
+            run_daily_scan(api_base="http://127.0.0.1:8012",evidence_dir=self.evidence,
+                state_dir=self.state,mkd_lock_path=self.mkd_lock,timer_unit="mkd-daily-eod.timer",
+                service_unit="mkd-daily-eod.service",now=self.now,wait_seconds=1,
+                runner=self.runner(),opener=opener,sleep_fn=lambda _:None,monotonic_fn=lambda:0,
+                now_fn=lambda:datetime(2026,12,8,14,35,tzinfo=timezone.utc))
+        self.assertEqual(requested,["health","scan-markets"])
+        state=json.loads(next(self.state.glob("*.json")).read_text())
+        self.assertEqual(state["status"],"failed_closed")
+        self.assertNotIn("paper_calls",state)
+        self.assertNotIn("ledger_writes",state)
+
+    def test_default_scan_rejects_inconsistent_universe_counts(self):
+        self.write_report()
+        requested=[]
+        def opener(request,timeout):
+            path=request.full_url.rsplit("/",1)[-1]
+            requested.append(path)
+            if path=="health":return Response({"status":"ok","mode":"research_only"})
+            return Response({"source":"MarketDataHub","scope":"active_yahoo_equities_EUR_USD",
+                             "markets":[{"mic":"XATH","active_instruments":10}],
+                             "market_count":1,"active_market_instruments":11})
+        with self.assertRaisesRegex(RuntimeError,"counts or ordering are inconsistent"):
+            run_daily_scan(api_base="http://127.0.0.1:8012",evidence_dir=self.evidence,
+                state_dir=self.state,mkd_lock_path=self.mkd_lock,timer_unit="mkd-daily-eod.timer",
+                service_unit="mkd-daily-eod.service",now=self.now,wait_seconds=1,
+                runner=self.runner(),opener=opener,sleep_fn=lambda _:None,monotonic_fn=lambda:0,
+                now_fn=lambda:datetime(2026,12,8,14,35,tzinfo=timezone.utc))
+        self.assertEqual(requested,["health","scan-markets"])
+        state=json.loads(next(self.state.glob("*.json")).read_text())
+        self.assertEqual(state["status"],"failed_closed")
+        self.assertNotIn("paper_calls",state)
+        self.assertNotIn("ledger_writes",state)
+
     def test_requires_local_api_and_paper_disabled(self):
         with self.assertRaisesRegex(ValueError, "local HTTP only"):
             run_daily_scan(api_base="https://example.test", evidence_dir=self.evidence,

@@ -214,6 +214,38 @@ def portfolio_backtest(request: PortfolioBacktestRequest):
             "signals_generated":False,"trades":None,"metrics":None,
             "paper_eligible":False,"live_execution_authorized":False}
 
+@app.get("/scan-markets")
+def scan_markets():
+    """List all current MKD EUR/USD equity markets for read-only research scans."""
+    import psycopg
+    try:
+        with psycopg.connect(os.environ["MKD_DSN"], connect_timeout=5,
+                             options="-c statement_timeout=15000 -c default_transaction_read_only=on") as connection:
+            connection.read_only = True
+            with connection.cursor() as cursor:
+                cursor.execute("""
+                    SELECT x.mic, COUNT(DISTINCT i.id)::int AS active_instruments
+                    FROM public.instruments i JOIN public.instrument_identifiers x
+                      ON x.instrument_id=i.id
+                    WHERE i.status='active' AND i.asset_type IN ('equity','stock')
+                      AND x.provider='yahoo' AND x.currency IN ('EUR','USD')
+                      AND x.valid_from <= now() AND (x.valid_to IS NULL OR x.valid_to > now())
+                    GROUP BY x.mic ORDER BY x.mic
+                """)
+                rows = cursor.fetchall()
+        if not rows or any(not isinstance(mic, str) or not re.fullmatch(r"[A-Z0-9]{4}", mic)
+                           or type(count) is not int or count < 1 for mic, count in rows):
+            raise HTTPException(503, "MarketDataHub active market universe is empty or invalid")
+        return {"source": "MarketDataHub", "scope": "active_yahoo_equities_EUR_USD",
+                "markets": [{"mic": mic, "active_instruments": count} for mic, count in rows],
+                "market_count": len(rows),
+                "active_market_instruments": sum(count for _, count in rows)}
+    except HTTPException:
+        raise
+    except (KeyError, psycopg.Error):
+        raise HTTPException(503, "MarketDataHub active market universe unavailable") from None
+
+
 @app.post("/scan")
 def daily_scan(request: ScanRequest):
     from .scanner import Candidate, scan
@@ -244,7 +276,8 @@ def daily_scan(request: ScanRequest):
                     SELECT DISTINCT i.id, x.provider, x.currency
                     FROM public.instruments i JOIN public.instrument_identifiers x
                     ON x.instrument_id=i.id
-                    WHERE x.provider='yahoo' AND x.mic=%s AND x.currency IN ('EUR','USD')
+                    WHERE i.status='active' AND i.asset_type IN ('equity','stock')
+                      AND x.provider='yahoo' AND x.mic=%s AND x.currency IN ('EUR','USD')
                       AND x.valid_from <= %s AND (x.valid_to IS NULL OR x.valid_to > %s)
                     ORDER BY i.id, x.provider, x.currency
                 """, (request.mic, session.cutoff, session.cutoff))

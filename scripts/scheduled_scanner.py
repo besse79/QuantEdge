@@ -23,7 +23,8 @@ from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-MARKETS = ("XPAR", "XAMS", "XBRU", "XLIS", "XNYS", "XNAS")
+MARKETS = None  # Resolve the current active EUR/USD universe from MKD on each run.
+MARKET_MIC_RE = re.compile(r"^[A-Z0-9]{4}$")
 REPORT_RE = re.compile(r"^daily-(\d{8}T\d{6}Z)\.json$")
 DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
 
@@ -173,7 +174,7 @@ def _summarize_scan(mic, report, *, now):
 
 def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                    timer_unit="mkd-daily-eod.timer", service_unit="mkd-daily-eod.service",
-                   markets=MARKETS, now=None, wait_seconds=5400, poll_seconds=15,
+                   markets=None, now=None, wait_seconds=5400, poll_seconds=15,
                    runner=subprocess.run, opener=urlopen, sleep_fn=time.sleep,
                    monotonic_fn=time.monotonic,
                    now_fn=lambda: datetime.now(timezone.utc)):
@@ -236,6 +237,33 @@ def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                 scan_now = now_fn()
                 if scan_now.utcoffset() is None or scan_now.astimezone(timezone.utc).date() != utc_day:
                     raise RuntimeError("scanner clock crossed UTC session date or is naive")
+                if markets is None:
+                    universe = _request_json(opener, api_base, "/scan-markets", timeout=20)
+                    items = universe.get("markets")
+                    if (universe.get("source") != "MarketDataHub"
+                            or universe.get("scope") != "active_yahoo_equities_EUR_USD"
+                            or not isinstance(items, list) or not items):
+                        raise RuntimeError("QuantEdge API returned an invalid MKD market universe")
+                    resolved = []
+                    counts = {}
+                    for item in items:
+                        if not isinstance(item, dict):
+                            raise RuntimeError("MKD market universe contains an invalid entry")
+                        mic, count = item.get("mic"), item.get("active_instruments")
+                        if (not isinstance(mic, str) or not MARKET_MIC_RE.fullmatch(mic)
+                                or type(count) is not int or count < 1 or mic in counts):
+                            raise RuntimeError("MKD market universe contains invalid or duplicate MICs")
+                        resolved.append(mic)
+                        counts[mic] = count
+                    total = universe.get("active_market_instruments")
+                    if (resolved != sorted(resolved) or universe.get("market_count") != len(resolved)
+                            or type(total) is not int or total != sum(counts.values())):
+                        raise RuntimeError("MKD market universe counts or ordering are inconsistent")
+                    markets = tuple(resolved)
+                    state["mkd_universe"] = {"scope": universe["scope"],
+                                               "market_count": len(markets),
+                                               "active_market_instruments": total,
+                                               "active_instruments_by_market": counts}
                 state["scan_reports"] = {}
                 for mic in markets:
                     report = _request_json(opener, api_base, "/scan", payload={"mic": mic})
