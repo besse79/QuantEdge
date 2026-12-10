@@ -132,9 +132,15 @@ The optional EUR valuation also reports strategy and benchmark return, drawdown,
 
 ## Read-only automatic scanner
 
-The optional `scripts.scheduled_scanner` process calls only `GET /health` and
-`POST /scan`; it never opens the PAPER DSN or calls a portfolio, ledger, or order
-route. The user systemd templates in `systemd/quantedge-research-scan@.service`
+The optional `scripts.scheduled_scanner` process calls only `GET /health`,
+`GET /scan-markets`, and `POST /scan`; it never opens the PAPER DSN or calls a
+portfolio, ledger, or order route. `GET /scan-markets` reads MKD's active Yahoo
+equity/stock identities in EUR/USD and returns the current MIC set, so every
+scheduled run follows the full active market universe instead of a fixed list.
+Unsupported, duplicate, or inconsistent MIC/count responses fail closed before
+any scan. XATH maps to the ASEX calendar alias provided by
+`exchange_calendars`. The user systemd templates in
+`systemd/quantedge-research-scan@.service`
 and `.timer` schedule it for Tue–Sat at 13:05 UTC, five minutes after the current
 MKD timer's 13:00 UTC trigger. The scanner waits up to 90 minutes for MKD's
 same-day timer trigger and service completion, then requires `Result=success`, a

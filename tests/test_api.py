@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from quantedge.api import app, daily_scan, ScanRequest, read_scheduled_scan_status, scheduled_scan_status
+from quantedge.api import app, daily_scan, scan_markets, ScanRequest, read_scheduled_scan_status, scheduled_scan_status
 from quantedge.api import PortfolioBacktestRequest, portfolio_backtest
 
 
@@ -131,6 +131,32 @@ class APITests(unittest.TestCase):
         self.assertIsNone(body["trades"])
         self.assertFalse(body["paper_eligible"])
 
+    def test_scan_market_universe_is_current_active_eur_usd_yahoo_equities_read_only(self):
+        rows=[("XAMS",33),("XATH",10),("XNAS",159)]
+        with patch.dict(os.environ,{"MKD_DSN":"postgresql://test"}), patch("psycopg.connect") as connect:
+            db=connect.return_value
+            db.__enter__.return_value=db
+            db.cursor.return_value.__enter__.return_value.fetchall.return_value=rows
+            body=scan_markets()
+        self.assertTrue(db.read_only)
+        self.assertIn("default_transaction_read_only=on",connect.call_args.kwargs["options"])
+        statement=db.cursor.return_value.__enter__.return_value.execute.call_args.args[0]
+        self.assertIn("i.status='active'",statement)
+        self.assertIn("i.asset_type IN ('equity','stock')",statement)
+        self.assertIn("x.currency IN ('EUR','USD')",statement)
+        self.assertEqual(body["scope"],"active_yahoo_equities_EUR_USD")
+        self.assertEqual([item["mic"] for item in body["markets"]],["XAMS","XATH","XNAS"])
+        self.assertEqual(body["active_market_instruments"],202)
+
+    def test_scan_market_universe_fails_closed_when_empty(self):
+        with patch.dict(os.environ,{"MKD_DSN":"postgresql://test"}), patch("psycopg.connect") as connect:
+            db=connect.return_value
+            db.__enter__.return_value=db
+            db.cursor.return_value.__enter__.return_value.fetchall.return_value=[]
+            with self.assertRaises(HTTPException) as raised:
+                scan_markets()
+        self.assertEqual(raised.exception.status_code,503)
+
     def test_scanner_route_uses_read_only_mkd_and_returns_blocked_report(self):
         now=datetime.now(timezone.utc)
         day=now.date()
@@ -153,5 +179,8 @@ class APITests(unittest.TestCase):
         self.assertEqual(body["rejected"][0]["quality_status"],"staged_unverified")
         self.assertTrue(db.read_only)
         self.assertTrue(db.isolation_level)
+        statement=db.cursor.return_value.__enter__.return_value.execute.call_args.args[0]
+        self.assertIn("i.status='active'",statement)
+        self.assertIn("i.asset_type IN ('equity','stock')",statement)
         scanner.assert_called_once()
         self.assertEqual(scanner.call_args.kwargs["end"],day)

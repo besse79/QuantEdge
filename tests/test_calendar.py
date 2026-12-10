@@ -8,6 +8,15 @@ class CalendarTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             exchange_sessions("XNYS", date(2026,11,20), date(2026,11,19))
 
+    def test_athens_mic_uses_exchange_calendars_alias(self):
+        try:
+            import exchange_calendars
+        except ImportError:
+            self.skipTest("exchange_calendars not installed")
+        sessions=exchange_sessions("XATH",date(2026,12,8),date(2026,12,8))
+        self.assertEqual(len(sessions),1)
+        self.assertEqual(sessions[0].day,date(2026,12,8))
+
     def test_actual_calendar_if_installed(self):
         try:
             import exchange_calendars
