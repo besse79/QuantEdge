@@ -17,7 +17,7 @@ export default function Scanner(){
  return <main style={{maxWidth:1120,margin:"28px auto",padding:"0 20px",color:"#172033"}}>
   <div style={{display:"flex",justifyContent:"space-between",alignItems:"start",gap:24,flexWrap:"wrap"}}>
    <div><p style={{margin:0,color:"#2563eb",fontWeight:700,fontSize:13,letterSpacing:1}}>QUANTEDGE · RESEARCH</p><h1 style={{fontSize:32,margin:"8px 0"}}>Scanner quantitatif</h1><p style={{color:"#64748b",margin:0,maxWidth:680}}>Analyse automatique de la dernière séance publiée dans MarketDataHub. Le classement utilise uniquement les barres MKD qualifiées ; les observations non vérifiées et historiques incomplets restent exclus.</p></div>
-   <a href="/" style={{padding:"10px 14px",borderRadius:9,border:"1px solid #cbd5e1",color:"#1e293b",textDecoration:"none",fontWeight:600}}>Backtest historique →</a>
+   <a href="/research" style={{padding:"10px 14px",borderRadius:9,border:"1px solid #cbd5e1",color:"#1e293b",textDecoration:"none",fontWeight:600}}>Recherche unitaire →</a>
   </div>
   <div style={{...card,marginTop:24,display:"flex",alignItems:"end",gap:16,flexWrap:"wrap"}}>
    <label style={{minWidth:220}}><span style={label}>Marché</span><select value={market} onChange={e=>setMarket(e.target.value)} style={{width:"100%",padding:11,border:"1px solid #cbd5e1",borderRadius:8,background:"white"}}><option value="XPAR">XPAR · Euronext Paris</option><option value="XNAS">XNAS · Nasdaq</option><option value="XNYS">XNYS · New York</option><option value="XAMS">XAMS · Euronext Amsterdam</option><option value="XBRU">XBRU · Euronext Brussels</option><option value="XLIS">XLIS · Euronext Lisbon</option></select></label>
