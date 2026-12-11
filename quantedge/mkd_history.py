@@ -22,16 +22,16 @@ ORDER BY session_date
 """
 
 PAPER_SQL = """
-SELECT session_date, open, close, currency, quality_status,
-       published_at, first_available_at, revision
+SELECT session_date, open, high, low, close, volume, currency, quality_status,
+       published_at, first_available_at, ingested_at, revision
 FROM (
-    SELECT session_date, open, close, currency, quality_status,
-           published_at, first_available_at, revision,
+    SELECT session_date, open, high, low, close, volume, currency, quality_status,
+           published_at, first_available_at, ingested_at, revision,
            rank() OVER (PARTITION BY session_date ORDER BY revision DESC NULLS LAST) AS revision_rank
     FROM public.eod_bars
     WHERE instrument_id = %s AND provider = %s
       AND session_date BETWEEN %s AND %s
-      AND published_at <= %s AND first_available_at <= %s
+      AND published_at <= %s AND first_available_at <= %s AND ingested_at <= %s
 ) AS history
 WHERE revision_rank = 1
 ORDER BY session_date
@@ -124,12 +124,14 @@ def load_paper_history(connection, *, instrument_id, provider, currency, start, 
             or end_session_close.date() != end or end_session_close > as_of):
         raise ValueError("invalid PAPER signal session close")
     with connection.cursor() as cursor:
-        cursor.execute(PAPER_SQL, (str(instrument_id), provider, start, end, as_of, as_of))
+        cursor.execute(PAPER_SQL, (str(instrument_id), provider, start, end,
+                                   as_of, as_of, as_of))
         rows = cursor.fetchall()
     if not rows:
         raise ValueError("no PAPER history available")
     result = []
-    for day, opening, closing, row_currency, quality, published, available, revision in rows:
+    for (day, opening, high, low, closing, volume, row_currency, quality,
+         published, available, ingested, revision) in rows:
         if quality not in ("valid", "staged_unverified"):
             raise ValueError(f"PAPER history quality is ineligible: {quality}")
         if quality == "staged_unverified" and not allow_staged_simulation:
@@ -137,21 +139,76 @@ def load_paper_history(connection, *, instrument_id, provider, currency, start, 
         if (row_currency != currency or type(day) is not date or not start <= day <= end
                 or not isinstance(published, datetime) or published.utcoffset() is None
                 or not isinstance(available, datetime) or available.utcoffset() is None
-                or not published <= available <= as_of or day > published.date()
+                or not isinstance(ingested, datetime) or ingested.utcoffset() is None
+                or not published <= available <= ingested <= as_of or day > published.date()
                 or day not in session_closes or published < session_closes[day]
                 or type(revision) is not int or revision < 0
-                or isinstance(opening, bool) or isinstance(closing, bool)):
+                or isinstance(opening, bool) or isinstance(high, bool)
+                or isinstance(low, bool) or isinstance(closing, bool)
+                or type(volume) is not int or volume < 0):
             raise ValueError("invalid PAPER history provenance or calendar session")
         try:
-            prices = (Decimal(str(opening)), Decimal(str(closing)))
+            prices = tuple(Decimal(str(value)) for value in (opening, high, low, closing))
         except (ValueError, TypeError, ArithmeticError) as exc:
             raise ValueError("invalid PAPER history price") from exc
         if any(not price.is_finite() or price <= 0 for price in prices):
             raise ValueError("invalid PAPER history price")
+        opening_price, high_price, low_price, closing_price = prices
+        if high_price < max(opening_price, low_price, closing_price) or \
+                low_price > min(opening_price, high_price, closing_price):
+            raise ValueError("inconsistent PAPER OHLC values")
         result.append({
-            "day": day, "open": prices[0], "close": prices[1],
+            "day": day, "open": opening_price, "high": high_price,
+            "low": low_price, "close": closing_price, "volume": volume,
             "currency": row_currency, "quality_status": quality,
             "published_at": published, "first_available_at": available,
-            "revision": revision,
+            "ingested_at": ingested, "revision": revision,
         })
     return tuple(result)
+
+
+def visible_corporate_actions(connection, instrument_ids, *, start, end, as_of):
+    """Return IDs with visible corporate actions; missing evidence fails closed."""
+    from uuid import UUID
+    ids = sorted({str(UUID(str(item))) for item in instrument_ids})
+    if (not ids or type(start) is not date or type(end) is not date or start > end
+            or not isinstance(as_of, datetime) or as_of.utcoffset() is None
+            or as_of > datetime.now(timezone.utc)):
+        raise ValueError("invalid corporate-action evidence request")
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('public.corporate_actions')", ())
+        relation = cursor.fetchone()
+        if not relation or relation[0] is None:
+            raise ValueError("MarketDataHub corporate-action history is unavailable")
+        cursor.execute("""
+            SELECT count(*) FROM information_schema.columns
+            WHERE table_schema='public' AND table_name='corporate_actions'
+              AND column_name = ANY(%s)
+        """, (["instrument_id", "ex_date", "published_at", "ingested_at"],))
+        columns = cursor.fetchone()
+        if not columns or columns[0] != 4:
+            raise ValueError("MarketDataHub corporate-action provenance is incomplete")
+        cursor.execute("""
+            SELECT instrument_id,ex_date,published_at,ingested_at
+            FROM public.corporate_actions
+            WHERE instrument_id = ANY(%s)
+        """, (ids,))
+        rows = cursor.fetchall()
+    affected = set()
+    for instrument, ex_day, published, ingested in rows:
+        try:
+            instrument = str(UUID(str(instrument)))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("invalid corporate-action instrument identity") from exc
+        if instrument not in ids or type(ex_day) is not date:
+            raise ValueError("invalid corporate-action instrument or ex-date")
+        if not start <= ex_day <= end:
+            continue
+        if (not isinstance(published, datetime)
+                or not isinstance(ingested, datetime)
+                or published.utcoffset() is None or ingested.utcoffset() is None
+                or not published <= ingested):
+            raise ValueError("invalid corporate-action point-in-time provenance")
+        if published <= as_of and ingested <= as_of:
+            affected.add(instrument)
+    return affected

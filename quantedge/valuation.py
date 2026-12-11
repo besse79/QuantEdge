@@ -32,4 +32,4 @@ def value_portfolio(connection, account, *, day, as_of, provider, fx_provider):
             missing.append(dict(position,reason=str(exc)))
     return {"cash_eur":str(cash),"equity_eur":None if missing else str(total),
             "positions":positions,"unpriced":missing,"complete":not missing,
-            "execution_authorized":False}
+            "execution_authorized":False,"live_execution_authorized":False}

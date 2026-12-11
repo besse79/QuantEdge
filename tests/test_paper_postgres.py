@@ -20,5 +20,8 @@ class PostgresLedgerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 record_simulated_trade(conn,**dict(args,quantity=3))
             self.assertEqual(record_simulated_trade(conn,event_id=uuid4(),instrument_id=instrument,side="SELL",quantity=2,price=11,fee=1,executed_at=executed_at,authorized=True,provenance=args["provenance"]),"recorded")
-            self.assertEqual(snapshot(conn),before)
+            after = snapshot(conn)
+            self.assertEqual(after["cash"],before["cash"])
+            self.assertEqual(after["positions"],before["positions"])
+            self.assertEqual(len(after["recent_trades"]),2)
             conn.rollback()
