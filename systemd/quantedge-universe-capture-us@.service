@@ -1,0 +1,26 @@
+[Unit]
+Description=QuantEdge forward-only MKD universe capture for US markets (%i)
+After=network.target
+
+[Service]
+Type=oneshot
+UMask=0077
+WorkingDirectory=%h/quantedge-preview/releases/%i
+Environment="MKD_DSN=dbname=market_data_hub user=benoit host=/var/run/postgresql port=5433"
+Environment=QE_MKD_EVIDENCE_DIR=%h/market-data-hub/evidence
+Environment=QE_MKD_LOCK_FILE=%h/market-data-hub/evidence/daily-eod.lock
+Environment=QE_UNIVERSE_SNAPSHOT_DIR=%h/trading-factory-closure/quantedge/universe-snapshots
+Environment=QE_UNIVERSE_CAPTURE_STATE_DIR=%h/trading-factory-closure/quantedge/universe-snapshots
+ExecStart=%h/quantedge-preview/releases/%i/.venv/bin/python -m scripts.daily_universe_capture --group us
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+ReadOnlyPaths=%h/market-data-hub/evidence /var/run/postgresql
+ReadWritePaths=%h/trading-factory-closure/quantedge/universe-snapshots
+TimeoutStartSec=10min

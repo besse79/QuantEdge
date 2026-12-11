@@ -33,6 +33,18 @@ The explicit registry record stores that exact digest, approver and approval tim
 the approval cannot predate the captured session cutoff. No capture automatically
 approves its result or writes to the PAPER ledger.
 
+For prospective collection, `scripts/install_universe_capture.sh <release-sha>`
+installs two persistent user timers: Europe after the Helsinki local close plus
+the 120-minute publication delay, and US after the New York close plus the same
+delay. Each run first verifies the same-UTC-day successful MKD report, takes a
+shared lock against the daily collector, and opens PostgreSQL in a read-only,
+repeatable-read transaction. It captures only markets whose same-local-day cutoff
+has passed. Weekend/holiday or not-yet-published markets are reported as skipped;
+past sessions are never backfilled. The service writes immutable snapshots under
+`~/trading-factory-closure/quantedge/universe-snapshots` with mode `0600`; every
+snapshot remains pending operator approval. This only begins prospective
+evidence collection; it does not unblock historical backtests or enable PAPER.
+
 MKD captures represent `MKD_ACTIVE_LISTINGS` observed for a MIC and EUR/USD at each
 future daily capture. They do not certify index constituents, and they contain no
 pre-capture history. Even after enough daily snapshots accrue, the backtest remains

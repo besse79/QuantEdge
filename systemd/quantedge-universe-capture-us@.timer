@@ -1,0 +1,10 @@
+[Unit]
+Description=Capture forward-only QuantEdge US universe after publication cutoff (%i)
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:15:00 America/New_York
+Persistent=true
+Unit=quantedge-universe-capture-us@%i.service
+
+[Install]
+WantedBy=timers.target
