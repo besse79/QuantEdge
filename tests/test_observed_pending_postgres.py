@@ -3,7 +3,7 @@ import threading
 import unittest
 import hashlib
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 
 import psycopg
@@ -63,23 +63,58 @@ class PendingOrderPostgresTests(unittest.TestCase):
         signal_day = date(2026, 12, 8)
         close = exchange_sessions("XPAR", signal_day, signal_day)[0].closes_at
         signal_at = datetime(2026, 12, 8, 18, 0, tzinfo=timezone.utc)
+        history_start = signal_day - timedelta(days=550)
+        sessions = exchange_sessions("XPAR", history_start, signal_day)
+        revisions = []
+        for index, session in enumerate(sessions):
+            price = 10 + index
+            published = session.closes_at + timedelta(minutes=30)
+            revisions.append({"session_date": session.day.isoformat(),
+                "revision": 1, "quality_status": "valid",
+                "published_at": published.isoformat(),
+                "first_available_at": (published + timedelta(minutes=1)).isoformat(),
+                "ingested_at": (published + timedelta(minutes=2)).isoformat(),
+                "open": str(price-1), "high": str(price+1),
+                "low": str(price-2), "close": str(price), "volume": 1000})
+        benchmark_id = str(uuid4())
+        benchmark_identity = {"instrument_id": benchmark_id, "symbol": "BMK",
+            "mic": "XPAR", "currency": "EUR", "provider": "yahoo",
+            "instrument_status": "active", "valid_from": "2020-01-01",
+            "valid_to": None, "valid_at": signal_at.isoformat(),
+            "benchmark_policy": {"source": "operator_approved_quantedge_paper_benchmarks",
+                "approved_by": "test-approver",
+                "approved_at": (signal_at-timedelta(days=1)).isoformat(),
+                "sha256": "a"*64, "market_mic": "XPAR"}}
+        benchmark_provenance = {"source": "MarketDataHub", "provider": "yahoo",
+            "instrument_id": benchmark_id, "currency": "EUR",
+            "current_identity": benchmark_identity, "quality_status": "valid",
+            "session_start": history_start.isoformat(),
+            "session_end": signal_day.isoformat(), "bar_count": len(revisions),
+            "revisions": revisions, "live_execution_authorized": False}
+        benchmark_provenance["sha256"] = hashlib.sha256(json.dumps(
+            benchmark_provenance, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        benchmark = {"source": "MarketDataHub", "instrument_id": benchmark_id,
+            "symbol": "BMK", "provider": "yahoo", "currency": "EUR",
+            "mic": "XPAR", "quality_status": "valid",
+            "current_identity": benchmark_identity,
+            "provenance": benchmark_provenance,
+            "live_execution_authorized": False}
+        benchmark["sha256"] = hashlib.sha256(json.dumps(
+            benchmark, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
         provenance = {"source": "MarketDataHub", "provider": "yahoo",
             "instrument_id": instrument, "currency": "EUR", "quality_status": "valid",
             "current_identity": {"instrument_id": instrument, "symbol": "TEST",
                 "mic": "XPAR", "currency": "EUR", "provider": "yahoo",
                 "instrument_status": "active", "valid_from": "2020-01-01",
                 "valid_to": None, "valid_at": signal_at.isoformat()},
-            "session_start": signal_day.isoformat(), "session_end": signal_day.isoformat(),
-            "bar_count": 1, "revisions": [{"session_date": signal_day.isoformat(),
-                "revision": 1, "quality_status": "valid",
-                "published_at": close.isoformat(),
-                "first_available_at": signal_at.isoformat(),
-                "ingested_at": signal_at.isoformat(),
-                "open": "10", "high": "11", "low": "9", "close": "10",
-                "volume": 1000}],
+            "session_start": history_start.isoformat(), "session_end": signal_day.isoformat(),
+            "bar_count": len(revisions), "revisions": revisions,
+            "benchmark": benchmark,
             "live_execution_authorized": False,
             "corporate_action_check": {
-                "status": "no_visible_actions", "checked_from": signal_day.isoformat(),
+                "status": "no_visible_actions", "checked_from": history_start.isoformat(),
                 "checked_through": "2026-12-09", "as_of": signal_at.isoformat()}}
         provenance["sha256"] = hashlib.sha256(json.dumps(
             provenance, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -95,7 +130,7 @@ class PendingOrderPostgresTests(unittest.TestCase):
                 "currency_mapping_valid": True, "non_future": True,
                 "non_stale": True, "conflict_free": True,
                 "provenance_complete": True, "current_identity_active": True,
-                "corporate_action_free": True},
+                "corporate_action_free": True, "benchmark_complete": True},
             "paper_simulation_only": False, "certified": False,
             "paper_eligible": False, "simulation_warning": ""}
         report = {"ranked": [row], "rejected": [], "unique_candidates": 1,
@@ -106,25 +141,53 @@ class PendingOrderPostgresTests(unittest.TestCase):
     @staticmethod
     def move_report_to_december_ninth(report):
         row = report["ranked"][0]
+        new_day = date(2026, 12, 9)
+        new_as_of = datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)
+        history_start = new_day - timedelta(days=550)
+        sessions = exchange_sessions("XPAR", history_start, new_day)
+        revisions = []
+        for index, session in enumerate(sessions):
+            price = 10 + index
+            published = session.closes_at + timedelta(minutes=30)
+            revisions.append({"session_date": session.day.isoformat(),
+                "revision": 1, "quality_status": "valid",
+                "published_at": published.isoformat(),
+                "first_available_at": (published + timedelta(minutes=1)).isoformat(),
+                "ingested_at": (published + timedelta(minutes=2)).isoformat(),
+                "open": str(price-1), "high": str(price+1),
+                "low": str(price-2), "close": str(price), "volume": 1000})
         row["signal_session"] = "2026-12-09"
-        row["signal_at"] = "2026-12-09T18:00:00+00:00"
-        row["signal_close"] = "2026-12-09T16:30:00+00:00"
+        row["signal_at"] = new_as_of.isoformat()
+        row["signal_close"] = exchange_sessions("XPAR", new_day, new_day)[0].closes_at.isoformat()
         provenance = row["signal_provenance"]
-        provenance["session_start"] = "2026-12-09"
-        provenance["session_end"] = "2026-12-09"
-        provenance["current_identity"]["valid_at"] = "2026-12-09T18:00:00+00:00"
-        provenance["revisions"][0].update(
-            session_date="2026-12-09", published_at="2026-12-09T16:30:00+00:00",
-            first_available_at="2026-12-09T18:00:00+00:00",
-            ingested_at="2026-12-09T18:00:00+00:00")
+        provenance["session_start"] = history_start.isoformat()
+        provenance["session_end"] = new_day.isoformat()
+        provenance["bar_count"] = len(revisions)
+        provenance["revisions"] = revisions
+        provenance["current_identity"]["valid_at"] = new_as_of.isoformat()
+        benchmark = provenance["benchmark"]
+        benchmark["current_identity"]["valid_at"] = new_as_of.isoformat()
+        benchmark["provenance"]["current_identity"]["valid_at"] = new_as_of.isoformat()
+        benchmark["provenance"]["session_start"] = history_start.isoformat()
+        benchmark["provenance"]["session_end"] = new_day.isoformat()
+        benchmark["provenance"]["bar_count"] = len(revisions)
+        benchmark["provenance"]["revisions"] = revisions
+        benchmark["provenance"].pop("sha256", None)
+        benchmark["provenance"]["sha256"] = hashlib.sha256(json.dumps(
+            benchmark["provenance"], sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        benchmark.pop("sha256", None)
+        benchmark["sha256"] = hashlib.sha256(json.dumps(
+            benchmark, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
         provenance["corporate_action_check"].update(
-            checked_from="2026-12-09", checked_through="2026-12-10",
-            as_of="2026-12-09T18:00:00+00:00")
+            checked_from=history_start.isoformat(), checked_through="2026-12-10",
+            as_of=new_as_of.isoformat())
         provenance["sha256"] = hashlib.sha256(json.dumps(
             {key: value for key, value in provenance.items() if key != "sha256"},
             sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             allow_nan=False).encode()).hexdigest()
-        return datetime(2026, 12, 9, 18, 0, tzinfo=timezone.utc)
+        return new_as_of
 
     def run_report(self, report, expected, as_of):
         with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as connection:

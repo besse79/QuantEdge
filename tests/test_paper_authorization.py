@@ -28,6 +28,7 @@ class PaperAuthorizationTests(unittest.TestCase):
     def test_observed_route_defaults_to_qualified_ecb_fx_and_staged_off(self):
         env = {"QE_ENABLE_PAPER": "1", "QE_PAPER_ISOLATED": "1",
                "QE_PAPER_OBSERVED_MODE": "1",
+               "QE_PAPER_BENCHMARKS_FILE": "/etc/quantedge/benchmarks.json",
                "MKD_DSN": "dbname=market_data_hub host=/tmp/mkd port=5432",
                "QE_PAPER_DSN": "dbname=quantedge_paper host=/tmp/paper port=55432"}
         config = require_observed_paper_configuration(env)
@@ -37,6 +38,10 @@ class PaperAuthorizationTests(unittest.TestCase):
             require_observed_paper_configuration(dict(env, QE_PAPER_FX_PROVIDER="yahoo"))
         with self.assertRaisesRegex(ValueError, "live execution enabled"):
             require_observed_paper_configuration(dict(env, BROKER_ENABLED="1"))
+        missing_benchmarks = dict(env)
+        missing_benchmarks.pop("QE_PAPER_BENCHMARKS_FILE")
+        with self.assertRaisesRegex(ValueError, "explicit per-market"):
+            require_observed_paper_configuration(missing_benchmarks)
 
 
 if __name__ == "__main__":

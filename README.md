@@ -223,6 +223,20 @@ USD signal sizing, pending-open confirmation, and marks use point-in-time
 qualified ECB FX (`QE_PAPER_FX_PROVIDER=ecb`); the equity bar provider is never
 used as the FX provider.
 
+Every observed PAPER cycle also requires a private JSON policy named by
+`QE_PAPER_BENCHMARKS_FILE` (regular file, mode 0600). It must explicitly map
+each source market MIC and currency to a Yahoo/MKD benchmark identity, with
+`schema_version: 1`, `source: "operator_approved_quantedge_paper_benchmarks"`,
+`approved_by`, and timezone-aware `approved_at`. The cycle resolves each pinned
+instrument ID, symbol, MIC, provider, currency, active status, and validity
+interval against MKD at the same cutoff, then requires complete calendar history
+and provenance for at least 253 sessions in the same currency. There is no
+default or inferred MIC-to-benchmark mapping. An absent mapping, stale or
+incomplete benchmark series, or changed identity rejects candidate signals and
+prevents the observed PAPER cycle from submitting pending simulated orders.
+Benchmark quality is retained; any staged benchmark keeps the signal and its
+permanent staged-data warning in simulation-only status.
+
 The release template is `systemd/quantedge-paper-cycle@.service` with timer
 `systemd/quantedge-paper-cycle@.timer`. The timer is **not enabled by this
 change**. A protected
