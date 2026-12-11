@@ -12,6 +12,7 @@ from .paper_cycle import run_cycle
 from .paper_authorization import (require_isolated_paper_configuration,
                                   require_observed_paper_configuration)
 from .pending_paper_cycle import run_eod_paper_cycle
+from .paper_benchmark import load_benchmark_policy, resolve_benchmarks
 
 TEMPORARY_INCOMPLETE_PAPER_MEMBERS = {
     ("CSG.AS", "XAMS", "EUR"),
@@ -103,6 +104,8 @@ def _run_observed_paper(manifest_path):
         raise ValueError("membership manifest not independently approved")
     membership_day = date.fromisoformat(manifest["as_of"])
     now = datetime.now(timezone.utc)
+    benchmark_policy = load_benchmark_policy(
+        config["benchmark_policy_file"], as_of=now)
     if membership_day >= now.date() or (now.date() - membership_day).days > 14:
         raise ValueError("independently approved manifest is outside its 14-day validity")
     provider = "yahoo"
@@ -119,11 +122,16 @@ def _run_observed_paper(manifest_path):
             mkd, paper_expected, candidates_by_mic, as_of=now)
         reports = []
         for mic, candidates in sorted(candidates_by_mic.items()):
+            benchmarks_by_currency = resolve_benchmarks(
+                mkd, benchmark_policy, market_mic=mic,
+                currencies={candidate.currency for candidate in candidates},
+                as_of=now)
             reports.append(scan_paper_simulation(
                 mkd, candidates, start=signal_day - timedelta(days=550),
                 end=signal_day, as_of=now, session_close=closes[mic],
                 calendar_name=mic,
-                allow_staged_simulation=config["allow_staged_simulation"]))
+                allow_staged_simulation=config["allow_staged_simulation"],
+                benchmarks_by_currency=benchmarks_by_currency))
         report = merge_paper_simulation_reports(reports)
         report["paper_exclusions"] = exclusions
         result = run_eod_paper_cycle(

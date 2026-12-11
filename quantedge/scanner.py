@@ -38,6 +38,56 @@ def _rejection(candidate, reason, *, source="MarketDataHub"):
                 currency=candidate.currency, source=source, quality_status=quality,
                 reason_code=category, reason=text)
 
+
+def _identity_is_current(identity, *, instrument_id, provider, currency, mic, as_of):
+    if (not isinstance(identity, dict)
+            or identity.get("instrument_id") != instrument_id
+            or identity.get("provider") != provider
+            or identity.get("currency") != currency
+            or identity.get("mic") != mic
+            or identity.get("instrument_status") != "active"
+            or identity.get("valid_at") != as_of.isoformat()
+            or not isinstance(identity.get("symbol"), str)
+            or not identity["symbol"].strip()):
+        return False
+    try:
+        valid_from_raw = identity["valid_from"]
+        valid_to_raw = identity.get("valid_to")
+        valid_from = (datetime.fromisoformat(str(valid_from_raw))
+                      if "T" in str(valid_from_raw)
+                      else date.fromisoformat(str(valid_from_raw)))
+        valid_to = ((datetime.fromisoformat(str(valid_to_raw))
+                     if "T" in str(valid_to_raw)
+                     else date.fromisoformat(str(valid_to_raw)))
+                    if valid_to_raw is not None else None)
+    except (KeyError, TypeError, ValueError):
+        return False
+    if (isinstance(valid_from, datetime)
+            and (valid_from.utcoffset() is None or valid_from > as_of)):
+        return False
+    if type(valid_from) is date and valid_from > as_of.date():
+        return False
+    if (isinstance(valid_to, datetime)
+            and (valid_to.utcoffset() is None or valid_to <= as_of)):
+        return False
+    if type(valid_to) is date and valid_to <= as_of.date():
+        return False
+    return True
+
+
+def _revision_provenance(bars):
+    return [{
+        "session_date": bar["day"].isoformat(),
+        "revision": bar["revision"],
+        "quality_status": bar["quality_status"],
+        "published_at": bar["published_at"].isoformat(),
+        "first_available_at": bar["first_available_at"].isoformat(),
+        "ingested_at": bar["ingested_at"].isoformat(),
+        "open": str(bar["open"]), "high": str(bar["high"]),
+        "low": str(bar["low"]), "close": str(bar["close"]),
+        "volume": bar["volume"],
+    } for bar in bars]
+
 def scan(connection, candidates, *, start, end, as_of, session_close, calendar_name=None):
     if (type(end) is not date or not isinstance(as_of, datetime)
             or as_of.utcoffset() is None or not isinstance(session_close, datetime)
@@ -208,8 +258,14 @@ def merge_qualified_reports(reports):
 
 def scan_paper_simulation(connection, candidates, *, start, end, as_of,
                           session_close, calendar_name,
-                          allow_staged_simulation=False):
-    """Produce explicit simulation-only candidates without certifying staged data."""
+                          allow_staged_simulation=False,
+                          benchmarks_by_currency=None):
+    """Produce simulation-only candidates after a separately approved benchmark check.
+
+    The benchmark mapping is deliberately explicit: this module does not infer a
+    benchmark from a listing MIC. Missing, stale, incomplete, unverified, or
+    cross-currency benchmark evidence rejects the candidate.
+    """
     if allow_staged_simulation is not True:
         raise ValueError("staged PAPER simulation is disabled")
     if (type(end) is not date or not isinstance(as_of, datetime)
@@ -226,6 +282,7 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
     session_closes = {session.day: session.closes_at for session in calendar}
     ranked, rejected = [], []
     seen = set()
+    benchmark_cache = {}
     for candidate in candidates:
         key = (candidate.instrument_id, candidate.provider, candidate.currency)
         if key in seen:
@@ -235,17 +292,102 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
             if candidate.currency not in ("EUR", "USD"):
                 raise ValueError("invalid paper currency mapping")
             identity = candidate.identity
-            if (not isinstance(identity, dict)
-                    or identity.get("instrument_id") != candidate.instrument_id
-                    or identity.get("provider") != candidate.provider
-                    or identity.get("currency") != candidate.currency
-                    or identity.get("mic") != calendar_name
-                    or identity.get("instrument_status") != "active"
-                    or identity.get("valid_at") != as_of.isoformat()
-                    or not isinstance(identity.get("symbol"), str)
-                    or not identity["symbol"].strip()
-                    or not identity.get("valid_from")):
+            if not _identity_is_current(
+                    identity, instrument_id=candidate.instrument_id,
+                    provider=candidate.provider, currency=candidate.currency,
+                    mic=calendar_name, as_of=as_of):
                 raise ValueError("current active identity provenance is required")
+            if not isinstance(benchmarks_by_currency, dict):
+                raise ValueError("approved PAPER benchmark mapping is required")
+            benchmark = benchmarks_by_currency.get(candidate.currency)
+            if (not isinstance(benchmark, Candidate)
+                    or benchmark.currency != candidate.currency
+                    or benchmark.provider != candidate.provider
+                    or benchmark.instrument_id == candidate.instrument_id):
+                raise ValueError("approved same-currency PAPER benchmark is unavailable")
+            if candidate.currency not in benchmark_cache:
+                benchmark_identity = benchmark.identity
+                benchmark_mic = (benchmark_identity.get("mic")
+                                 if isinstance(benchmark_identity, dict) else None)
+                benchmark_policy = (benchmark_identity.get("benchmark_policy")
+                                    if isinstance(benchmark_identity, dict) else None)
+                try:
+                    benchmark_approved_at = datetime.fromisoformat(
+                        benchmark_policy["approved_at"])
+                except (KeyError, TypeError, ValueError):
+                    benchmark_approved_at = None
+                if (not isinstance(benchmark_mic, str)
+                        or not isinstance(benchmark_policy, dict)
+                        or benchmark_policy.get("source") !=
+                            "operator_approved_quantedge_paper_benchmarks"
+                        or not benchmark_policy.get("approved_by")
+                        or not benchmark_policy.get("sha256")
+                        or benchmark_policy.get("market_mic") != calendar_name
+                        or benchmark_approved_at is None
+                        or benchmark_approved_at.utcoffset() is None
+                        or benchmark_approved_at > as_of
+                        or not _identity_is_current(
+                            benchmark_identity,
+                            instrument_id=benchmark.instrument_id,
+                            provider=benchmark.provider,
+                            currency=benchmark.currency,
+                            mic=benchmark_mic, as_of=as_of)):
+                    raise ValueError("current active PAPER benchmark identity is required")
+                benchmark_calendar = exchange_sessions(benchmark_mic, start, end)
+                if (not benchmark_calendar or benchmark_calendar[-1].day != end
+                        or benchmark_calendar[-1].closes_at > as_of):
+                    raise ValueError("PAPER benchmark calendar is stale or incomplete")
+                benchmark_days = tuple(session.day for session in benchmark_calendar)
+                benchmark_bars = load_paper_history(
+                    connection, instrument_id=benchmark.instrument_id,
+                    provider=benchmark.provider, currency=benchmark.currency,
+                    start=start, end=end, as_of=as_of,
+                    end_session_close=benchmark_calendar[-1].closes_at,
+                    session_closes={session.day: session.closes_at
+                                    for session in benchmark_calendar},
+                    allow_staged_simulation=True)
+                if (tuple(bar["day"] for bar in benchmark_bars) != benchmark_days
+                        or benchmark_bars[-1]["day"] != end
+                        or len(benchmark_bars) < 253):
+                    raise ValueError("PAPER benchmark history is stale, incomplete, or shallow")
+                benchmark_quality = {bar["quality_status"] for bar in benchmark_bars}
+                if (not benchmark_quality <= {"valid", "staged_unverified"}
+                        or ("staged_unverified" in benchmark_quality
+                            and not allow_staged_simulation)):
+                    raise ValueError("PAPER benchmark quality is ineligible")
+                benchmark_rows = _revision_provenance(benchmark_bars)
+                benchmark_provenance = {
+                    "source": "MarketDataHub", "provider": benchmark.provider,
+                    "instrument_id": benchmark.instrument_id,
+                    "currency": benchmark.currency,
+                    "current_identity": benchmark_identity,
+                    "quality_status": ("staged_unverified"
+                                       if "staged_unverified" in benchmark_quality
+                                       else "valid"),
+                    "session_start": benchmark_bars[0]["day"].isoformat(),
+                    "session_end": end.isoformat(),
+                    "bar_count": len(benchmark_rows), "revisions": benchmark_rows,
+                    "live_execution_authorized": False,
+                }
+                benchmark_provenance["sha256"] = hashlib.sha256(json.dumps(
+                    benchmark_provenance, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+                benchmark_evidence = {
+                    "source": "MarketDataHub",
+                    "instrument_id": benchmark.instrument_id,
+                    "symbol": benchmark_identity["symbol"],
+                    "provider": benchmark.provider, "currency": benchmark.currency,
+                    "mic": benchmark_mic,
+                    "quality_status": benchmark_provenance["quality_status"],
+                    "current_identity": benchmark_identity,
+                    "provenance": benchmark_provenance,
+                    "live_execution_authorized": False,
+                }
+                benchmark_evidence["sha256"] = hashlib.sha256(json.dumps(
+                    benchmark_evidence, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+                benchmark_cache[candidate.currency] = benchmark_evidence
+            benchmark_evidence = benchmark_cache[candidate.currency]
             bars = load_paper_history(
                 connection, instrument_id=candidate.instrument_id,
                 provider=candidate.provider, currency=candidate.currency,
@@ -255,26 +397,20 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
                 raise ValueError("incomplete exchange-calendar history")
             if bars[-1]["day"] != end:
                 raise ValueError("stale latest paper session")
+            if len(bars) < 253:
+                raise ValueError("PAPER history depth is insufficient")
             qualities = {bar["quality_status"] for bar in bars}
             if not qualities <= {"valid", "staged_unverified"}:
                 raise ValueError("ineligible paper quality status")
-            quality = "staged_unverified" if "staged_unverified" in qualities else "valid"
+            quality = ("staged_unverified" if "staged_unverified" in qualities
+                       or benchmark_evidence["quality_status"] == "staged_unverified"
+                       else "valid")
             history = [Observation(bar["day"].isoformat(), float(bar["close"])) for bar in bars]
             factors = factor_snapshot(history, end.isoformat())
             score = factors["momentum_12_1"]
             if not isfinite(score):
                 raise ValueError("nonfinite paper score")
-            revision_evidence = [{
-                "session_date": bar["day"].isoformat(),
-                "revision": bar["revision"],
-                "quality_status": bar["quality_status"],
-                "published_at": bar["published_at"].isoformat(),
-                "first_available_at": bar["first_available_at"].isoformat(),
-                "ingested_at": bar["ingested_at"].isoformat(),
-                "open": str(bar["open"]), "high": str(bar["high"]),
-                "low": str(bar["low"]), "close": str(bar["close"]),
-                "volume": bar["volume"],
-            } for bar in bars]
+            revision_evidence = _revision_provenance(bars)
             provenance = {
                 "source": "MarketDataHub", "provider": candidate.provider,
                 "instrument_id": candidate.instrument_id, "currency": candidate.currency,
@@ -283,6 +419,7 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
                 "quality_status": quality, "session_start": bars[0]["day"].isoformat(),
                 "session_end": end.isoformat(), "bar_count": len(bars),
                 "revisions": revision_evidence,
+                "benchmark": benchmark_evidence,
             }
             staged = quality == "staged_unverified"
             warning = ("staged_unverified — simulation PAPER uniquement, non certifiée; "
@@ -313,6 +450,7 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
                     "non_stale": bars[-1]["day"] == end,
                     "conflict_free": True, "provenance_complete": len(revision_evidence) == len(bars),
                     "current_identity_active": True,
+                    "benchmark_complete": True,
                 },
                 "simulation_warning": warning, "paper_eligible": False,
             })

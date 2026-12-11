@@ -52,6 +52,7 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
             signal_close = datetime.fromisoformat(row["signal_close"])
             calendar = row["history_calendar"]
             provenance = row["signal_provenance"]
+            provenance_start = date.fromisoformat(provenance["session_start"])
             data_checks = row["paper_data_checks"]
         except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
             raise ValueError("incomplete simulation signal provenance") from exc
@@ -70,7 +71,8 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
                 or any(data_checks.get(key) is not True for key in (
                     "calendar_complete", "currency_mapping_valid", "non_future",
                     "non_stale", "conflict_free", "provenance_complete",
-                    "current_identity_active", "corporate_action_free"))
+                    "current_identity_active", "corporate_action_free",
+                    "benchmark_complete"))
                 or provenance.get("quality_status") != quality
                 or provenance.get("instrument_id") != instrument
                 or provenance.get("currency") != currency
@@ -116,6 +118,135 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
                     or provenance.get("paper_simulation_only") is not True
                     or provenance.get("simulation_warning") != warning):
                 raise ValueError("staged signal warning is invalid")
+        benchmark = provenance.get("benchmark")
+        if (not isinstance(benchmark, dict)
+                or benchmark.get("source") != "MarketDataHub"
+                or benchmark.get("instrument_id") == instrument
+                or benchmark.get("provider") != provider
+                or benchmark.get("currency") != currency
+                or benchmark.get("quality_status") not in ("valid", "staged_unverified")
+                or benchmark.get("live_execution_authorized") is not False):
+            raise ValueError("approved same-currency benchmark provenance is required")
+        benchmark_identity = benchmark.get("current_identity")
+        if (not isinstance(benchmark_identity, dict)
+                or benchmark_identity.get("instrument_id") != benchmark.get("instrument_id")
+                or benchmark_identity.get("provider") != provider
+                or benchmark_identity.get("currency") != currency
+                or benchmark_identity.get("mic") != benchmark.get("mic")
+                or benchmark_identity.get("instrument_status") != "active"
+                or benchmark_identity.get("valid_at") != signal_at.isoformat()
+                or not isinstance(benchmark_identity.get("symbol"), str)
+                or not benchmark_identity["symbol"].strip()):
+            raise ValueError("benchmark lacks current active identity evidence")
+        try:
+            benchmark_valid_from_raw = str(benchmark_identity["valid_from"])
+            benchmark_valid_to_raw = (str(benchmark_identity["valid_to"])
+                                      if benchmark_identity.get("valid_to") is not None
+                                      else None)
+            benchmark_valid_from = (datetime.fromisoformat(benchmark_valid_from_raw)
+                                    if "T" in benchmark_valid_from_raw
+                                    else date.fromisoformat(benchmark_valid_from_raw))
+            benchmark_valid_to = ((datetime.fromisoformat(benchmark_valid_to_raw)
+                                   if "T" in benchmark_valid_to_raw
+                                   else date.fromisoformat(benchmark_valid_to_raw))
+                                  if benchmark_valid_to_raw is not None else None)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("benchmark identity validity interval is invalid") from exc
+        if ((isinstance(benchmark_valid_from, datetime)
+             and (benchmark_valid_from.utcoffset() is None
+                  or benchmark_valid_from > signal_at))
+                or (type(benchmark_valid_from) is date
+                    and benchmark_valid_from > signal_day)
+                or (isinstance(benchmark_valid_to, datetime)
+                    and (benchmark_valid_to.utcoffset() is None
+                         or benchmark_valid_to <= signal_at))
+                or (type(benchmark_valid_to) is date
+                    and benchmark_valid_to <= signal_day)):
+            raise ValueError("benchmark identity is outside its validity interval")
+        benchmark_source = dict(benchmark)
+        benchmark_digest = benchmark_source.pop("sha256", None)
+        actual_benchmark_digest = hashlib.sha256(json.dumps(
+            benchmark_source, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+        benchmark_provenance = benchmark.get("provenance")
+        if (benchmark_digest != actual_benchmark_digest
+                or not isinstance(benchmark_provenance, dict)
+                or benchmark_provenance.get("source") != "MarketDataHub"
+                or benchmark_provenance.get("instrument_id") != benchmark.get("instrument_id")
+                or benchmark_provenance.get("currency") != currency
+                or benchmark_provenance.get("quality_status") != benchmark.get("quality_status")
+                or benchmark_provenance.get("current_identity") != benchmark_identity):
+            raise ValueError("benchmark source digest or identity provenance is invalid")
+        policy = benchmark_identity.get("benchmark_policy")
+        try:
+            policy_approved_at = datetime.fromisoformat(policy["approved_at"])
+        except (KeyError, TypeError, ValueError):
+            policy_approved_at = None
+        if (not isinstance(policy, dict)
+                or policy.get("source") != "operator_approved_quantedge_paper_benchmarks"
+                or not isinstance(policy.get("approved_by"), str)
+                or not policy["approved_by"].strip()
+                or not isinstance(policy.get("sha256"), str)
+                or len(policy["sha256"]) != 64
+                or any(char not in "0123456789abcdef" for char in policy["sha256"])
+                or policy_approved_at is None or policy_approved_at.utcoffset() is None
+                or policy_approved_at > signal_at
+                or policy.get("market_mic") != calendar):
+            raise ValueError("benchmark identity lacks approved mapping provenance")
+        benchmark_history = benchmark_provenance.get("revisions")
+        try:
+            benchmark_mic = benchmark_identity["mic"]
+            benchmark_sessions = exchange_sessions(
+                benchmark_mic, provenance_start, signal_day)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("benchmark exchange calendar evidence is invalid") from exc
+        if (not isinstance(benchmark_history, list) or len(benchmark_history) < 253
+                or len(benchmark_history) != benchmark_provenance.get("bar_count")
+                or not benchmark_sessions
+                or [item.get("session_date") for item in benchmark_history]
+                    != [session.day.isoformat() for session in benchmark_sessions]
+                or benchmark_history[-1].get("session_date") != signal_day.isoformat()
+                or benchmark_provenance.get("session_end") != signal_day.isoformat()):
+            raise ValueError("benchmark history is stale, incomplete, or shallow")
+        benchmark_quality = set()
+        for revision in benchmark_history:
+            try:
+                published = datetime.fromisoformat(revision["published_at"])
+                available = datetime.fromisoformat(revision["first_available_at"])
+                ingested = datetime.fromisoformat(revision["ingested_at"])
+                prices = tuple(Decimal(str(revision[key]))
+                               for key in ("open", "high", "low", "close"))
+                revision_day = date.fromisoformat(revision["session_date"])
+                volume = revision["volume"]
+                revision_number = revision["revision"]
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise ValueError("benchmark revision provenance is incomplete") from exc
+            session = next((item for item in benchmark_sessions
+                            if item.day == revision_day), None)
+            if (session is None or published.utcoffset() is None
+                    or available.utcoffset() is None or ingested.utcoffset() is None
+                    or not session.closes_at <= published <= available <= ingested <= signal_at
+                    or revision.get("quality_status") not in ("valid", "staged_unverified")
+                    or type(revision_number) is not int or revision_number < 0
+                    or type(volume) is not int or volume < 0
+                    or any(not item.is_finite() or item <= 0 for item in prices)
+                    or prices[1] < max(prices[0], prices[2], prices[3])
+                    or prices[2] > min(prices[0], prices[1], prices[3])):
+                raise ValueError("benchmark revision is invalid or not point in time")
+            benchmark_quality.add(revision["quality_status"])
+        benchmark_quality_status = ("staged_unverified"
+                                    if "staged_unverified" in benchmark_quality
+                                    else "valid")
+        if (not benchmark_quality
+                or benchmark_quality_status != benchmark.get("quality_status")
+                or ("staged_unverified" in benchmark_quality
+                    and not allow_staged_simulation)
+                or ((quality == "staged_unverified") != (
+                    "staged_unverified" in benchmark_quality
+                    or "staged_unverified" in {
+                        item.get("quality_status")
+                        for item in provenance.get("revisions", [])}))):
+            raise ValueError("benchmark quality is inconsistent with signal quality")
         digest = provenance.get("sha256")
         source_copy = dict(provenance)
         source_copy.pop("sha256", None)
@@ -167,7 +298,15 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
                     or raw_prices[2] > min(raw_prices[0], raw_prices[1], raw_prices[3])):
                 raise ValueError("signal revision was not available at signal cutoff")
         revision_quality = {item["quality_status"] for item in revisions}
-        if (quality == "staged_unverified") != ("staged_unverified" in revision_quality):
+        candidate_sessions = exchange_sessions(calendar, provenance_start, signal_day)
+        if (len(revisions) < 253 or not candidate_sessions
+                or [item.get("session_date") for item in revisions]
+                    != [session.day.isoformat() for session in candidate_sessions]
+                or provenance.get("bar_count") != len(candidate_sessions)):
+            raise ValueError("signal history is stale, incomplete, or shallow")
+        if (quality == "staged_unverified") != (
+                "staged_unverified" in revision_quality
+                or "staged_unverified" in benchmark_quality):
             raise ValueError("signal quality does not match revision provenance")
         current = (signal_day, signal_at)
         if common_snapshot is None:

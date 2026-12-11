@@ -46,4 +46,8 @@ def require_observed_paper_configuration(environ=None):
     config["fx_provider"] = "ecb"
     config["allow_staged_simulation"] = (
         env.get("QE_PAPER_ALLOW_STAGED_SIMULATION") == "1")
+    benchmark_policy_file = env.get("QE_PAPER_BENCHMARKS_FILE")
+    if not benchmark_policy_file:
+        raise ValueError("explicit per-market EUR/USD PAPER benchmark policy is required")
+    config["benchmark_policy_file"] = benchmark_policy_file
     return config

@@ -27,6 +27,7 @@ class ScheduledPaperTests(unittest.TestCase):
             env = {
                 "QE_ENABLE_PAPER": "1", "QE_PAPER_ISOLATED": "1",
                 "QE_PAPER_OBSERVED_MODE": "1",
+                "QE_PAPER_BENCHMARKS_FILE": str(root / "benchmarks.json"),
                 "MKD_DSN": "dbname=market_data_hub host=/tmp/mkd port=5432",
                 "QE_PAPER_DSN": "dbname=quantedge_paper host=/tmp/isolated port=55432",
                 "QE_MKD_EVIDENCE_DIR": str(evidence),
