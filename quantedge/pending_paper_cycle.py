@@ -213,6 +213,12 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
         raise ValueError("invalid PAPER cycle cutoff")
     rows = _validated_simulation_report(
         report, expected_ids, allow_staged_simulation=allow_staged_simulation)
+    paper_exclusions = report.get("paper_exclusions", [])
+    if not isinstance(paper_exclusions, list) or any(
+            not isinstance(item, dict) or item.get("reason_code") !=
+            "TEMPORARILY_EXCLUDED_INCOMPLETE_MKD_HISTORY"
+            for item in paper_exclusions):
+        raise ValueError("invalid temporary PAPER exclusion report")
     fee = Decimal(str(fee))
     if not fee.is_finite() or fee < 0:
         raise ValueError("invalid PAPER fee")
@@ -249,6 +255,7 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                 staged = (any(row["quality_status"] == "staged_unverified" for row in rows)
                           or bool(account.get("data_warning")))
                 return {"status": "duplicate", "filled": [], "pending": [],
+                        "paper_exclusions": paper_exclusions,
                         "quality_status": ("staged_unverified" if staged else "valid"),
                         "data_warning": (account.get("data_warning") or
                             ("staged_unverified — simulation PAPER uniquement, non certifiée"
@@ -414,6 +421,7 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
             "staged_unverified — simulation PAPER uniquement, non certifiée"
             if staged else "PAPER simulation only; execution_authorized=false")
         return {"status": "recorded", "cycle_fingerprint": fingerprint,
+                "paper_exclusions": paper_exclusions,
                 "filled": filled, "new_orders_pending": len(planned),
                 "pending_total": pending_count,
                 "mark": mark,
