@@ -38,6 +38,8 @@ class ScheduledPaperTests(unittest.TestCase):
                 stdout=json.dumps({"status": "recorded", "filled": [],
                                    "new_orders_pending": 2,
                                    "pending_total": 2,
+                                   "paper_exclusions": [{"symbol": "CSG.AS",
+                                       "reason_code": "TEMPORARILY_EXCLUDED_INCOMPLETE_MKD_HISTORY"}],
                                    "quality_status": "staged_unverified",
                                    "data_warning": "staged_unverified — simulation PAPER uniquement, non certifiée"}),
                 returncode=0))
@@ -50,6 +52,7 @@ class ScheduledPaperTests(unittest.TestCase):
             self.assertEqual(result["quality_status"], "staged_unverified")
             self.assertIn("staged_unverified", result["data_warning"])
             self.assertEqual(result["new_orders_pending"], 2)
+            self.assertEqual(result["paper_exclusions"][0]["symbol"], "CSG.AS")
             self.assertFalse(result["live_execution_authorized"])
             args = runner.call_args.args[0]
             self.assertIn("--observed-paper", args)

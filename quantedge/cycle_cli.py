@@ -13,6 +13,59 @@ from .paper_authorization import (require_isolated_paper_configuration,
                                   require_observed_paper_configuration)
 from .pending_paper_cycle import run_eod_paper_cycle
 
+TEMPORARY_INCOMPLETE_PAPER_MEMBERS = {
+    ("CSG.AS", "XAMS", "EUR"),
+    ("FDXF", "XNYS", "USD"),
+    ("HONA", "XNAS", "USD"),
+    ("TPEIR.AT", "XATH", "EUR"),
+}
+
+
+def observed_paper_universe(manifest, current_membership, expected_ids):
+    """Split the approved full membership into PAPER-eligible and named exclusions.
+
+    Membership is verified before this function. Exclusions affect only this
+    simulation cycle; they do not alter the approved manifest or MKD universe.
+    Any unexplained membership mismatch still fails closed.
+    """
+    expected = {str(item) for item in expected_ids}
+    candidates_by_mic = {}
+    included = set()
+    excluded = []
+    seen = set()
+    for members in manifest.get("markets", {}).values():
+        for member in members:
+            currency = member.get("currency")
+            if currency not in ("EUR", "USD"):
+                continue
+            symbol, mic = member["symbol"], member["mic"]
+            identity_key = (symbol, mic, currency)
+            identity = current_membership.get(identity_key)
+            if not isinstance(identity, dict):
+                raise ValueError("current membership identity is missing")
+            instrument = str(identity.get("instrument_id", ""))
+            if not instrument or instrument not in expected or instrument in seen:
+                raise ValueError("current membership does not partition approved universe")
+            seen.add(instrument)
+            if identity.get("symbol") != symbol or identity.get("mic") != mic \
+                    or identity.get("currency") != currency:
+                raise ValueError("current membership identity differs from approved member")
+            if identity_key in TEMPORARY_INCOMPLETE_PAPER_MEMBERS:
+                excluded.append({"instrument_id": instrument, "symbol": symbol,
+                                 "mic": mic, "currency": currency,
+                                 "reason_code": "TEMPORARILY_EXCLUDED_INCOMPLETE_MKD_HISTORY"})
+                continue
+            included.add(instrument)
+            candidates_by_mic.setdefault(mic, []).append(
+                Candidate(instrument, "yahoo", currency, identity))
+    excluded_ids = {row["instrument_id"] for row in excluded}
+    if seen != expected or included & excluded_ids or included | excluded_ids != expected:
+        raise ValueError("PAPER member partition differs from approved membership")
+    if not included:
+        raise ValueError("no eligible members remain after temporary PAPER exclusions")
+    excluded.sort(key=lambda row: (row["mic"], row["symbol"], row["instrument_id"]))
+    return candidates_by_mic, included, excluded
+
 
 def _latest_common_session(connection, expected_ids, mics, *, as_of):
     expected_ids = sorted(expected_ids)
@@ -60,21 +113,10 @@ def _run_observed_paper(manifest_path):
         expected = verify_membership(mkd, manifest, day=membership_day, provider=provider)
         current_membership = verify_current_membership(
             mkd, manifest, as_of=now, provider=provider, expected_ids=expected)
-        candidates_by_mic = {}
-        for members in manifest["markets"].values():
-            for member in members:
-                if member.get("currency") not in ("EUR", "USD"):
-                    continue
-                mic = member["mic"]
-                identity = current_membership[
-                    (member["symbol"], mic, member["currency"])]
-                if identity["instrument_id"] not in expected:
-                    raise ValueError("ambiguous or unverified market identity")
-                candidates_by_mic.setdefault(mic, []).append(
-                    Candidate(identity["instrument_id"], provider,
-                              member["currency"], identity))
+        candidates_by_mic, paper_expected, exclusions = observed_paper_universe(
+            manifest, current_membership, expected)
         signal_day, closes = _latest_common_session(
-            mkd, expected, candidates_by_mic, as_of=now)
+            mkd, paper_expected, candidates_by_mic, as_of=now)
         reports = []
         for mic, candidates in sorted(candidates_by_mic.items()):
             reports.append(scan_paper_simulation(
@@ -83,8 +125,9 @@ def _run_observed_paper(manifest_path):
                 calendar_name=mic,
                 allow_staged_simulation=config["allow_staged_simulation"]))
         report = merge_paper_simulation_reports(reports)
+        report["paper_exclusions"] = exclusions
         result = run_eod_paper_cycle(
-            mkd, paper, report, expected, as_of=now,
+            mkd, paper, report, paper_expected, as_of=now,
             allow_staged_simulation=config["allow_staged_simulation"],
             authorized=True, fx_provider=config["fx_provider"])
         print(json.dumps(result, default=str, sort_keys=True, allow_nan=False))
