@@ -175,7 +175,12 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                     state.update(status="success", finished_at=datetime.now(timezone.utc).isoformat(),
                                  result_status=result["status"],
                                  trade_count=len(result.get("orders", result.get("filled", []))),
-                                 mark=result.get("mark"), execution_authorized=False)
+                                 new_orders_pending=result.get("new_orders_pending", 0),
+                                 pending_total=result.get("pending_total"),
+                                 quality_status=result.get("quality_status", "unknown"),
+                                 data_warning=result.get("data_warning", ""),
+                                 mark=result.get("mark"), execution_authorized=False,
+                                 live_execution_authorized=False)
                     _atomic_json(state_path, state)
                     return state
                 except Exception as exc:

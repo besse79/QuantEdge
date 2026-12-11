@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import MagicMock
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from uuid import uuid4
 from quantedge.paper_ledger import initialize, calculate_cash, record_simulated_trade
 
@@ -9,7 +9,7 @@ class LedgerTests(unittest.TestCase):
         from quantedge.paper_ledger import snapshot
         connection=MagicMock()
         cursor=connection.cursor.return_value.__enter__.return_value
-        cursor.fetchone.side_effect=[("quantedge_paper",),(500,),(False,)]
+        cursor.fetchone.side_effect=[("quantedge_paper",),(500,),(False,),(None,),(None,)]
         cursor.fetchall.return_value=[]
         result=snapshot(connection)
         self.assertEqual(result["cash"],"500")
@@ -19,6 +19,32 @@ class LedgerTests(unittest.TestCase):
                             for call in cursor.execute.call_args_list))
         self.assertFalse(any("quality_status='staged_unverified'" in call.args[0]
                              for call in cursor.execute.call_args_list))
+
+    def test_snapshot_surfaces_staged_position_and_pending_signal_warning(self):
+        from quantedge.paper_ledger import snapshot
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        instrument, order_id = uuid4(), uuid4()
+        cursor.fetchone.side_effect = [("quantedge_paper",), (450,), (True,),
+                                       ("qe_paper_pending_order",), ("qe_paper_mark",), None]
+        cursor.fetchall.side_effect = [
+            [(instrument, 5)], [(instrument, True)],
+            [(uuid4(), instrument, "BUY", 5,
+              datetime(2026, 12, 8, 18, tzinfo=timezone.utc),
+              "staged_unverified", "staged_unverified — simulation PAPER uniquement, non certifiée")],
+            [(order_id, instrument, "BUY", 1, date(2026, 12, 11),
+              "staged_unverified", "staged_unverified — simulation PAPER uniquement, non certifiée")],
+        ]
+        result = snapshot(connection)
+        self.assertIn("staged_unverified", result["data_warning"])
+        self.assertEqual(result["positions"][0]["quality_status"], "staged_unverified")
+        self.assertIn("staged_unverified", result["positions"][0]["simulation_warning"])
+        self.assertEqual(result["pending_orders"][0]["quality_status"], "staged_unverified")
+        self.assertIn("staged_unverified", result["pending_orders"][0]["simulation_warning"])
+        self.assertFalse(result["execution_authorized"])
+        self.assertFalse(result["live_execution_authorized"])
+        self.assertEqual(result["recent_trades"][0]["quality_status"], "staged_unverified")
+        self.assertIn("staged_unverified", result["recent_trades"][0]["simulation_warning"])
 
     def test_execution_time_is_recorded_and_part_of_idempotency(self):
         connection = MagicMock()

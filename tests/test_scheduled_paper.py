@@ -36,13 +36,21 @@ class ScheduledPaperTests(unittest.TestCase):
             }
             runner = unittest.mock.Mock(return_value=unittest.mock.Mock(
                 stdout=json.dumps({"status": "recorded", "filled": [],
-                                   "new_orders_pending": 2}), returncode=0))
+                                   "new_orders_pending": 2,
+                                   "pending_total": 2,
+                                   "quality_status": "staged_unverified",
+                                   "data_warning": "staged_unverified — simulation PAPER uniquement, non certifiée"}),
+                returncode=0))
             with patch("scripts.scheduled_paper.wait_for_mkd_success",
                        return_value={"sha256": "fixture", "success": True}):
                 result = run_scheduled_paper(now=now, environ=env, runner=runner)
             self.assertEqual(result["status"], "success")
             self.assertEqual(result["trade_count"], 0)
             self.assertEqual(result["result_status"], "recorded")
+            self.assertEqual(result["quality_status"], "staged_unverified")
+            self.assertIn("staged_unverified", result["data_warning"])
+            self.assertEqual(result["new_orders_pending"], 2)
+            self.assertFalse(result["live_execution_authorized"])
             args = runner.call_args.args[0]
             self.assertIn("--observed-paper", args)
             self.assertNotIn("--execute-paper", args)

@@ -52,6 +52,7 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
             signal_close = datetime.fromisoformat(row["signal_close"])
             calendar = row["history_calendar"]
             provenance = row["signal_provenance"]
+            data_checks = row["paper_data_checks"]
         except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
             raise ValueError("incomplete simulation signal provenance") from exc
         if (currency not in ("EUR", "USD") or not provider
@@ -65,14 +66,55 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
                 or row.get("research_candidate") is not (momentum > 0)
                 or row.get("paper_simulation_only") is not (quality == "staged_unverified")
                 or not isinstance(provenance, dict)
+                or not isinstance(data_checks, dict)
+                or any(data_checks.get(key) is not True for key in (
+                    "calendar_complete", "currency_mapping_valid", "non_future",
+                    "non_stale", "conflict_free", "provenance_complete",
+                    "current_identity_active", "corporate_action_free"))
                 or provenance.get("quality_status") != quality
                 or provenance.get("instrument_id") != instrument
                 or provenance.get("currency") != currency
-                or provenance.get("source") != "MarketDataHub"):
+                or provenance.get("source") != "MarketDataHub"
+                or provenance.get("live_execution_authorized") is not False):
             raise ValueError("invalid or ineligible simulation candidate")
+        identity = provenance.get("current_identity")
+        if (not isinstance(identity, dict)
+                or identity.get("instrument_id") != instrument
+                or identity.get("provider") != provider
+                or identity.get("currency") != currency
+                or identity.get("mic") != calendar
+                or identity.get("instrument_status") != "active"
+                or identity.get("valid_at") != signal_at.isoformat()
+                or not isinstance(identity.get("symbol"), str)
+                or not identity["symbol"].strip()):
+            raise ValueError("signal lacks current approved identity evidence")
+        try:
+            valid_from_raw = str(identity["valid_from"])
+            valid_to_raw = (str(identity["valid_to"])
+                            if identity.get("valid_to") is not None else None)
+            valid_from = (datetime.fromisoformat(valid_from_raw)
+                          if "T" in valid_from_raw else date.fromisoformat(valid_from_raw))
+            valid_to = (datetime.fromisoformat(valid_to_raw)
+                        if valid_to_raw is not None and "T" in valid_to_raw
+                        else (date.fromisoformat(valid_to_raw)
+                              if valid_to_raw is not None else None))
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("signal identity validity is invalid") from exc
+        if (isinstance(valid_from, datetime)
+                and (valid_from.utcoffset() is None or valid_from > signal_at)):
+            raise ValueError("signal identity is outside its validity interval")
+        if (type(valid_from) is date and valid_from > signal_day):
+            raise ValueError("signal identity is outside its validity interval")
+        if (valid_to is not None and isinstance(valid_to, datetime)
+                and (valid_to.utcoffset() is None or valid_to <= signal_at)):
+            raise ValueError("signal identity is outside its validity interval")
+        if (valid_to is not None and type(valid_to) is date and valid_to <= signal_day):
+            raise ValueError("signal identity is outside its validity interval")
         if quality == "staged_unverified":
             warning = row.get("simulation_warning")
-            if not isinstance(warning, str) or "staged_unverified" not in warning:
+            if (not isinstance(warning, str) or "staged_unverified" not in warning
+                    or provenance.get("paper_simulation_only") is not True
+                    or provenance.get("simulation_warning") != warning):
                 raise ValueError("staged signal warning is invalid")
         digest = provenance.get("sha256")
         source_copy = dict(provenance)
@@ -85,15 +127,48 @@ def _validated_simulation_report(report, expected_ids, *, allow_staged_simulatio
                 or not revisions or provenance.get("session_end") != signal_day.isoformat()
                 or provenance.get("bar_count") != len(revisions)):
             raise ValueError("signal provenance digest or revision coverage is invalid")
+        action_check = provenance.get("corporate_action_check")
+        if not isinstance(action_check, dict):
+            raise ValueError("corporate-action evidence is incomplete")
+        try:
+            checked_from = date.fromisoformat(action_check["checked_from"])
+            checked_through = date.fromisoformat(action_check["checked_through"])
+            checked_as_of = datetime.fromisoformat(action_check["as_of"])
+            provenance_start = date.fromisoformat(provenance["session_start"])
+            future_sessions = exchange_sessions(
+                calendar, signal_at.date(), signal_at.date() + timedelta(days=14))
+            first_unopened = next((session for session in future_sessions
+                                   if session.opens_at > signal_at), None)
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise ValueError("corporate-action evidence is incomplete") from exc
+        if (action_check.get("status") != "no_visible_actions"
+                or checked_from != provenance_start or checked_from > signal_day
+                or checked_through != (
+                    first_unopened.day if first_unopened else None)
+                or checked_as_of != signal_at or checked_as_of.utcoffset() is None):
+            raise ValueError("corporate-action evidence does not cover the signal execution window")
         for revision in revisions:
             try:
                 published = datetime.fromisoformat(revision["published_at"])
                 available = datetime.fromisoformat(revision["first_available_at"])
-            except (KeyError, TypeError, ValueError) as exc:
+                ingested = datetime.fromisoformat(revision["ingested_at"])
+                raw_prices = tuple(Decimal(str(revision[key]))
+                                   for key in ("open", "high", "low", "close"))
+                volume = revision["volume"]
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
                 raise ValueError("invalid signal revision timestamps") from exc
             if (published.utcoffset() is None or available.utcoffset() is None
-                    or not published <= available <= signal_at):
+                    or ingested.utcoffset() is None
+                    or not published <= available <= ingested <= signal_at
+                    or revision.get("quality_status") not in ("valid", "staged_unverified")
+                    or type(volume) is not int or volume < 0
+                    or any(not price.is_finite() or price <= 0 for price in raw_prices)
+                    or raw_prices[1] < max(raw_prices[0], raw_prices[2], raw_prices[3])
+                    or raw_prices[2] > min(raw_prices[0], raw_prices[1], raw_prices[3])):
                 raise ValueError("signal revision was not available at signal cutoff")
+        revision_quality = {item["quality_status"] for item in revisions}
+        if (quality == "staged_unverified") != ("staged_unverified" in revision_quality):
+            raise ValueError("signal quality does not match revision provenance")
         current = (signal_day, signal_at)
         if common_snapshot is None:
             common_snapshot = current
@@ -128,7 +203,7 @@ def _cancel_pending_order(paper, order_id, reason):
 
 def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                         allow_staged_simulation=False, authorized=False,
-                        fee=0):
+                        fee=0, fx_provider="ecb"):
     """Queue signal-time orders and confirm older ones only from later EOD data."""
     if authorized is not True:
         raise ValueError("PAPER execution disabled")
@@ -141,11 +216,14 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
     fee = Decimal(str(fee))
     if not fee.is_finite() or fee < 0:
         raise ValueError("invalid PAPER fee")
+    if not isinstance(fx_provider, str) or not fx_provider.strip():
+        raise ValueError("qualified FX provider required")
     signal_at = datetime.fromisoformat(rows[0]["signal_at"])
     if signal_at != as_of:
         raise ValueError("PAPER signal cutoff must equal this MKD cycle cutoff")
     execution_parameters = {"mode": "pending_open_confirmed_by_eod",
         "fee_per_order": str(fee), "slippage_bps": 0,
+        "fx_provider": fx_provider,
         "allow_staged_simulation": allow_staged_simulation,
         "risk_model": "quantedge.reallocation.rebalance/defaults"}
     fingerprint = hashlib.sha256(json.dumps(
@@ -167,7 +245,16 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                 VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING cycle_fingerprint
             """, (fingerprint, signal_at, report["source"]))
             if cursor.fetchone() is None:
-                return {"status": "duplicate", "filled": [], "pending": []}
+                account = snapshot(paper)
+                staged = (any(row["quality_status"] == "staged_unverified" for row in rows)
+                          or bool(account.get("data_warning")))
+                return {"status": "duplicate", "filled": [], "pending": [],
+                        "quality_status": ("staged_unverified" if staged else "valid"),
+                        "data_warning": (account.get("data_warning") or
+                            ("staged_unverified — simulation PAPER uniquement, non certifiée"
+                             if staged else "PAPER simulation only; execution_authorized=false")),
+                        "execution_authorized": False,
+                        "live_execution_authorized": False}
 
         with paper.cursor() as cursor:
             cursor.execute("""
@@ -190,7 +277,8 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
             try:
                 observation = load_open_confirmation(
                     mkd, order, recorded_at=as_of,
-                    allow_staged_simulation=allow_staged_simulation)
+                    allow_staged_simulation=allow_staged_simulation,
+                    fx_provider=fx_provider)
             except ValueError as exc:
                 session = exchange_sessions(order["calendar"],
                     order["execution_session"], order["execution_session"])[0]
@@ -225,9 +313,20 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
             signal_day = date.fromisoformat(row["signal_session"])
             cutoff = datetime.fromisoformat(row["signal_at"])
             rate = eur_rate(mkd, row["currency"], day=signal_day,
-                            as_of=cutoff, provider=row["provider"])
+                            as_of=cutoff, provider=fx_provider)
             signal_prices[row["instrument_id"]] = (
                 Decimal(str(row["close"])) * rate).quantize(Decimal("0.00000001"))
+            signal_provenance = dict(row["signal_provenance"])
+            signal_provenance["signal_fx"] = {
+                "provider": fx_provider, "quality_status": "valid",
+                "effective_date": signal_day.isoformat(), "rate": str(rate),
+                "as_of": cutoff.isoformat(),
+            }
+            signal_provenance.pop("sha256", None)
+            signal_provenance["sha256"] = hashlib.sha256(json.dumps(
+                signal_provenance, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+            row["signal_provenance"] = signal_provenance
         with paper.cursor() as cursor:
             cursor.execute("""
                 SELECT instrument_id,
@@ -275,12 +374,16 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
         if held_ids:
             with paper.cursor() as cursor:
                 cursor.execute("""
-                    SELECT DISTINCT ON (instrument_id) instrument_id,provenance
+                    SELECT DISTINCT ON (instrument_id) instrument_id,provenance,
+                           bool_or(quality_status='staged_unverified') OVER
+                             (PARTITION BY instrument_id) AS has_staged_trade,
+                           min(executed_at::date) OVER
+                             (PARTITION BY instrument_id) AS position_start
                     FROM qe_paper_trade
                     WHERE instrument_id = ANY(%s)
                     ORDER BY instrument_id,executed_at DESC,event_id DESC
                 """, (list(held_ids),))
-                for instrument, source in cursor.fetchall():
+                for instrument, source, has_staged_trade, position_start in cursor.fetchall():
                     if isinstance(source, str):
                         source = json.loads(source)
                     calendar = source.get("calendar")
@@ -291,9 +394,13 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                     holdings_context[str(instrument)] = {
                         "calendar": calendar, "provider": provider,
                         "currency": currency,
+                        "position_quality_status": (
+                            "staged_unverified" if has_staged_trade else "valid"),
+                        "position_start": position_start,
                     }
         marks = load_daily_marks(mkd, holdings_context, as_of=as_of,
-            allow_staged_simulation=allow_staged_simulation)
+            allow_staged_simulation=allow_staged_simulation,
+            fx_provider=fx_provider)
         mark = record_mark(paper, mark_date=marks["mark_date"], as_of=as_of,
             prices_eur=marks["prices_eur"], provenance=marks["provenance"],
             quality_status=marks["quality_status"],
@@ -301,9 +408,16 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
         with paper.cursor() as cursor:
             cursor.execute("SELECT count(*) FROM qe_paper_pending_order WHERE status='pending'")
             pending_count = cursor.fetchone()[0]
+        staged = (any(row["quality_status"] == "staged_unverified" for row in rows)
+                  or bool(account.get("data_warning")))
+        cycle_warning = (
+            "staged_unverified — simulation PAPER uniquement, non certifiée"
+            if staged else "PAPER simulation only; execution_authorized=false")
         return {"status": "recorded", "cycle_fingerprint": fingerprint,
                 "filled": filled, "new_orders_pending": len(planned),
                 "pending_total": pending_count,
                 "mark": mark,
+                "quality_status": ("staged_unverified" if staged else "valid"),
+                "data_warning": cycle_warning,
                 "execution_authorized": False,
-                "data_warning": "SIMULATION ONLY — MKD paper simulation data is not certified"}
+                "live_execution_authorized": False}

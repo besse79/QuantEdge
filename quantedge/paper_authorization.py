@@ -41,6 +41,9 @@ def require_observed_paper_configuration(environ=None):
     if env.get("BROKER_ENABLED", "").lower() in ("1", "true", "yes") or \
             env.get("LIVE_EXECUTION_AUTHORIZED", "").lower() in ("1", "true", "yes"):
         raise ValueError("observed PAPER cycle cannot run with live execution enabled")
+    if env.get("QE_PAPER_FX_PROVIDER", "ecb") != "ecb":
+        raise ValueError("observed PAPER requires qualified ECB FX")
+    config["fx_provider"] = "ecb"
     config["allow_staged_simulation"] = (
         env.get("QE_PAPER_ALLOW_STAGED_SIMULATION") == "1")
     return config

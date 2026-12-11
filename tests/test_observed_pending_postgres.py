@@ -65,10 +65,22 @@ class PendingOrderPostgresTests(unittest.TestCase):
         signal_at = datetime(2026, 12, 8, 18, 0, tzinfo=timezone.utc)
         provenance = {"source": "MarketDataHub", "provider": "yahoo",
             "instrument_id": instrument, "currency": "EUR", "quality_status": "valid",
+            "current_identity": {"instrument_id": instrument, "symbol": "TEST",
+                "mic": "XPAR", "currency": "EUR", "provider": "yahoo",
+                "instrument_status": "active", "valid_from": "2020-01-01",
+                "valid_to": None, "valid_at": signal_at.isoformat()},
             "session_start": signal_day.isoformat(), "session_end": signal_day.isoformat(),
             "bar_count": 1, "revisions": [{"session_date": signal_day.isoformat(),
                 "revision": 1, "quality_status": "valid",
-                "published_at": close.isoformat(), "first_available_at": signal_at.isoformat()}]}
+                "published_at": close.isoformat(),
+                "first_available_at": signal_at.isoformat(),
+                "ingested_at": signal_at.isoformat(),
+                "open": "10", "high": "11", "low": "9", "close": "10",
+                "volume": 1000}],
+            "live_execution_authorized": False,
+            "corporate_action_check": {
+                "status": "no_visible_actions", "checked_from": signal_day.isoformat(),
+                "checked_through": "2026-12-09", "as_of": signal_at.isoformat()}}
         provenance["sha256"] = hashlib.sha256(json.dumps(
             provenance, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
             allow_nan=False).encode()).hexdigest()
@@ -79,6 +91,11 @@ class PendingOrderPostgresTests(unittest.TestCase):
             "signal_at": signal_at.isoformat(), "signal_close": close.isoformat(),
             "history_calendar": "XPAR", "research_candidate": False,
             "quality_status": "valid", "signal_provenance": provenance,
+            "paper_data_checks": {"calendar_complete": True,
+                "currency_mapping_valid": True, "non_future": True,
+                "non_stale": True, "conflict_free": True,
+                "provenance_complete": True, "current_identity_active": True,
+                "corporate_action_free": True},
             "paper_simulation_only": False, "certified": False,
             "paper_eligible": False, "simulation_warning": ""}
         report = {"ranked": [row], "rejected": [], "unique_candidates": 1,
@@ -95,9 +112,14 @@ class PendingOrderPostgresTests(unittest.TestCase):
         provenance = row["signal_provenance"]
         provenance["session_start"] = "2026-12-09"
         provenance["session_end"] = "2026-12-09"
+        provenance["current_identity"]["valid_at"] = "2026-12-09T18:00:00+00:00"
         provenance["revisions"][0].update(
             session_date="2026-12-09", published_at="2026-12-09T16:30:00+00:00",
-            first_available_at="2026-12-09T18:00:00+00:00")
+            first_available_at="2026-12-09T18:00:00+00:00",
+            ingested_at="2026-12-09T18:00:00+00:00")
+        provenance["corporate_action_check"].update(
+            checked_from="2026-12-09", checked_through="2026-12-10",
+            as_of="2026-12-09T18:00:00+00:00")
         provenance["sha256"] = hashlib.sha256(json.dumps(
             {key: value for key, value in provenance.items() if key != "sha256"},
             sort_keys=True, separators=(",", ":"), ensure_ascii=False,
@@ -112,9 +134,17 @@ class PendingOrderPostgresTests(unittest.TestCase):
     def test_expired_unobserved_pending_order_is_cancelled_and_cash_marked(self):
         class EmptyCursor:
             description = None
+            query = ""
             def __enter__(self): return self
             def __exit__(self, *_args): return False
-            def execute(self, *_args): self.description = [type("Column", (), {"name": "x"})()]
+            def execute(self, query, *_params):
+                self.query = " ".join(query.split())
+                self.description = [type("Column", (), {"name": "x"})()]
+            def fetchone(self):
+                if "to_regclass" in self.query: return ("public.corporate_actions",)
+                if "information_schema.columns" in self.query: return (4,)
+                return None
+            def fetchall(self): return []
             def fetchmany(self, _count): return []
 
         class EmptyMarketData:
@@ -158,7 +188,8 @@ class PendingOrderPostgresTests(unittest.TestCase):
         session = exchange_sessions("XPAR", execution_session, execution_session)[0]
         first_available_at = session.closes_at.replace(minute=40)
         ingested_at = session.closes_at.replace(minute=42)
-        bar = (Decimal("10"), Decimal("11"), "EUR", "valid",
+        bar = (Decimal("10"), Decimal("11"), Decimal("9"), Decimal("11"), 1000,
+               "EUR", "valid",
                first_available_at, first_available_at, ingested_at, 1)
         mark_session = exchange_sessions("XPAR", date(2026, 12, 9),
                                           date(2026, 12, 9))[0]
@@ -170,8 +201,13 @@ class PendingOrderPostgresTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *_args): return False
             def execute(self, query, _params): self.query = " ".join(query.split())
+            def fetchone(self):
+                if "to_regclass" in self.query: return ("public.corporate_actions",)
+                if "information_schema.columns" in self.query: return (4,)
+                return None
+            def fetchall(self): return []
             def fetchmany(self, _count):
-                if "SELECT open, close" in self.query:
+                if "SELECT open, high, low, close, volume" in self.query:
                     return [bar]
                 return [(mark_session.day, Decimal("12"), "EUR", "valid",
                          mark_published, mark_published, mark_ingested, 1)]
@@ -197,6 +233,8 @@ class PendingOrderPostgresTests(unittest.TestCase):
                 "FROM qe_paper_mark WHERE mark_date=%s", (mark_session.day,)).fetchone()
         self.cycles.append(result["cycle_fingerprint"])
         self.assertEqual(order[0], "filled")
+        self.assertEqual(result["quality_status"], "staged_unverified")
+        self.assertIn("staged_unverified", result["data_warning"])
         self.assertEqual(order[1], session.opens_at)
         self.assertEqual(order[2], first_available_at)
         self.assertEqual(order[3], ingested_at)
@@ -206,10 +244,12 @@ class PendingOrderPostgresTests(unittest.TestCase):
         self.assertEqual(mark[1], Decimal("480.00000000"))
         self.assertEqual(mark[2], Decimal("504.00000000"))
         self.assertEqual(mark[3][0]["quantity"], 2)
-        self.assertEqual(mark[4], "valid")
+        self.assertEqual(mark[4], "staged_unverified")
         mark_provenance = mark[5][str(self.order["instrument_id"])]
         self.assertEqual(mark_provenance["session_date"], mark_session.day.isoformat())
         self.assertEqual(mark_provenance["ingested_at"], mark_ingested.isoformat())
+        self.assertEqual(mark_provenance["position_quality_status"], "staged_unverified")
+        self.assertIn("staged_unverified", mark_provenance["position_simulation_warning"])
 
     def test_eod_cycle_is_idempotent_in_postgresql(self):
         report, expected, as_of = self.report_fixture()

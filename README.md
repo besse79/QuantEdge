@@ -196,16 +196,32 @@ ingestion. An EOD close is never
 used as if it were an intraday/open observation.
 
 The EOD bar must have complete exchange-calendar and point-in-time provenance.
-An incomplete universe, an unavailable next-session bar, an ambiguous first
-observation, an unqualified quality status, or unavailable qualified FX creates
-no fill. The order stays pending while its execution session is open and is
+For `staged_unverified` signals, the PAPER reader also validates OHLC
+consistency, provider-required volume presence, the complete expected session
+series, and the ordering of publication, first availability, ingestion, and the
+signal cutoff. It retains OHLCV, revision, instrument, currency, and all source
+timestamps in the hashed signal provenance. The approved membership identity is
+rechecked against the active MKD instrument and identifier records at the signal
+cutoff. The reader also requires the documented corporate-action relation and
+its point-in-time columns; an unavailable or incomplete action history blocks
+all candidate signals, and any visible action in the history or next-open window
+blocks that instrument. An incomplete universe, an unavailable next-session bar, an ambiguous
+first observation, a stale or incomplete history, an inactive or changed
+identity, an unqualified quality status, or unavailable qualified FX creates no
+fill. The order stays pending while its execution session is open and is
 cancelled with a reason if that session closes without complete observation.
 `staged_unverified` is accepted only
-when `QE_PAPER_ALLOW_STAGED_SIMULATION=1` is explicitly supplied; it remains
-staged in the order and trade ledger, carries its revision digest and warning,
-and is never eligible for live execution. This does not certify data or change
-the qualified-history scanner. The route has no broker call and refuses a
+when `QE_PAPER_ALLOW_STAGED_SIMULATION=1` is explicitly supplied; MKD's quality
+status is never changed. It remains staged in the signal, pending order, fill,
+mark, and trade ledger, with the simulation warning surfaced by the account API,
+PAPER screen, cycle result, and scheduled state record. It is never eligible for
+live execution. This does not certify data or change the qualified-history
+scanner. The separate scheduled research scanner remains read-only and does not
+write to the PAPER ledger. The route has no broker call and refuses a
 configuration that declares broker/live execution enabled.
+USD signal sizing, pending-open confirmation, and marks use point-in-time
+qualified ECB FX (`QE_PAPER_FX_PROVIDER=ecb`); the equity bar provider is never
+used as the FX provider.
 
 The release template is `systemd/quantedge-paper-cycle@.service` with timer
 `systemd/quantedge-paper-cycle@.timer`. The timer is **not enabled by this

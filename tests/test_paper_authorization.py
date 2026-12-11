@@ -1,6 +1,7 @@
 import unittest
 
-from quantedge.paper_authorization import require_isolated_paper_configuration
+from quantedge.paper_authorization import (require_isolated_paper_configuration,
+                                           require_observed_paper_configuration)
 
 
 class PaperAuthorizationTests(unittest.TestCase):
@@ -23,6 +24,19 @@ class PaperAuthorizationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "separate MKD_DSN"):
             require_isolated_paper_configuration({"QE_ENABLE_PAPER": "1",
                 "QE_PAPER_ISOLATED": "1", "QE_PAPER_DSN": base["QE_PAPER_DSN"]})
+
+    def test_observed_route_defaults_to_qualified_ecb_fx_and_staged_off(self):
+        env = {"QE_ENABLE_PAPER": "1", "QE_PAPER_ISOLATED": "1",
+               "QE_PAPER_OBSERVED_MODE": "1",
+               "MKD_DSN": "dbname=market_data_hub host=/tmp/mkd port=5432",
+               "QE_PAPER_DSN": "dbname=quantedge_paper host=/tmp/paper port=55432"}
+        config = require_observed_paper_configuration(env)
+        self.assertEqual(config["fx_provider"], "ecb")
+        self.assertFalse(config["allow_staged_simulation"])
+        with self.assertRaisesRegex(ValueError, "qualified ECB FX"):
+            require_observed_paper_configuration(dict(env, QE_PAPER_FX_PROVIDER="yahoo"))
+        with self.assertRaisesRegex(ValueError, "live execution enabled"):
+            require_observed_paper_configuration(dict(env, BROKER_ENABLED="1"))
 
 
 if __name__ == "__main__":

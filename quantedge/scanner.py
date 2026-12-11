@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 from math import isfinite
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 from .mkd_history import load_history
@@ -13,6 +13,7 @@ class Candidate:
     instrument_id: str
     provider: str
     currency: str
+    identity: dict | None = None
 
 
 def _rejection(candidate, reason, *, source="MarketDataHub"):
@@ -217,7 +218,7 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
             or session_close > as_of):
         raise ValueError("invalid PAPER signal session close")
     from .calendar import exchange_sessions
-    from .mkd_history import load_paper_history
+    from .mkd_history import load_paper_history, visible_corporate_actions
     calendar = exchange_sessions(calendar_name, start, end)
     if not calendar or calendar[-1].day != end or calendar[-1].closes_at != session_close:
         raise ValueError("PAPER signal session does not match exchange calendar")
@@ -233,6 +234,18 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
         try:
             if candidate.currency not in ("EUR", "USD"):
                 raise ValueError("invalid paper currency mapping")
+            identity = candidate.identity
+            if (not isinstance(identity, dict)
+                    or identity.get("instrument_id") != candidate.instrument_id
+                    or identity.get("provider") != candidate.provider
+                    or identity.get("currency") != candidate.currency
+                    or identity.get("mic") != calendar_name
+                    or identity.get("instrument_status") != "active"
+                    or identity.get("valid_at") != as_of.isoformat()
+                    or not isinstance(identity.get("symbol"), str)
+                    or not identity["symbol"].strip()
+                    or not identity.get("valid_from")):
+                raise ValueError("current active identity provenance is required")
             bars = load_paper_history(
                 connection, instrument_id=candidate.instrument_id,
                 provider=candidate.provider, currency=candidate.currency,
@@ -257,20 +270,29 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
                 "quality_status": bar["quality_status"],
                 "published_at": bar["published_at"].isoformat(),
                 "first_available_at": bar["first_available_at"].isoformat(),
+                "ingested_at": bar["ingested_at"].isoformat(),
+                "open": str(bar["open"]), "high": str(bar["high"]),
+                "low": str(bar["low"]), "close": str(bar["close"]),
+                "volume": bar["volume"],
             } for bar in bars]
             provenance = {
                 "source": "MarketDataHub", "provider": candidate.provider,
                 "instrument_id": candidate.instrument_id, "currency": candidate.currency,
+                "current_identity": identity,
+                "live_execution_authorized": False,
                 "quality_status": quality, "session_start": bars[0]["day"].isoformat(),
                 "session_end": end.isoformat(), "bar_count": len(bars),
                 "revisions": revision_evidence,
             }
+            staged = quality == "staged_unverified"
+            warning = ("staged_unverified — simulation PAPER uniquement, non certifiée; "
+                       "aucune autorisation d'exécution réelle") if staged else ""
+            if staged:
+                provenance.update(paper_simulation_only=True,
+                                  simulation_warning=warning)
             provenance["sha256"] = hashlib.sha256(json.dumps(
                 provenance, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False).encode()).hexdigest()
-            staged = quality == "staged_unverified"
-            warning = ("SIMULATION ONLY — staged_unverified remains unverified; "
-                       "not certified and not eligible for real execution") if staged else ""
             ranked.append({
                 "instrument_id": candidate.instrument_id,
                 "provider": candidate.provider, "currency": candidate.currency,
@@ -290,11 +312,53 @@ def scan_paper_simulation(connection, candidates, *, start, end, as_of,
                                        and bar["published_at"] <= as_of for bar in bars),
                     "non_stale": bars[-1]["day"] == end,
                     "conflict_free": True, "provenance_complete": len(revision_evidence) == len(bars),
+                    "current_identity_active": True,
                 },
                 "simulation_warning": warning, "paper_eligible": False,
             })
         except ValueError as exc:
             rejected.append(_rejection(candidate, exc))
+    if ranked:
+        try:
+            future_sessions = exchange_sessions(
+                calendar_name, as_of.date(), as_of.date() + timedelta(days=14))
+            next_open = next((session for session in future_sessions
+                              if session.opens_at > as_of), None)
+            if next_open is None:
+                raise ValueError("next execution session is unavailable")
+            action_end = next_open.day
+            affected = visible_corporate_actions(
+                connection, [row["instrument_id"] for row in ranked],
+                start=start, end=action_end, as_of=as_of)
+        except ValueError as exc:
+            for row in ranked:
+                rejected.append(_rejection(
+                    Candidate(row["instrument_id"], row["provider"], row["currency"]),
+                    f"corporate-action history unavailable: {exc}"))
+            ranked = []
+        else:
+            eligible = []
+            for row in ranked:
+                if row["instrument_id"] in affected:
+                    rejected.append(_rejection(
+                        Candidate(row["instrument_id"], row["provider"], row["currency"]),
+                        "visible corporate action in signal or next-session window"))
+                    continue
+                provenance = dict(row["signal_provenance"])
+                provenance["corporate_action_check"] = {
+                    "status": "no_visible_actions",
+                    "checked_from": provenance["session_start"],
+                    "checked_through": action_end.isoformat(),
+                    "as_of": as_of.isoformat(),
+                }
+                provenance.pop("sha256", None)
+                provenance["sha256"] = hashlib.sha256(json.dumps(
+                    provenance, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=False, allow_nan=False).encode()).hexdigest()
+                row["signal_provenance"] = provenance
+                row["paper_data_checks"]["corporate_action_free"] = True
+                eligible.append(row)
+            ranked = eligible
     ranked.sort(key=lambda r:(-r["momentum"],-r["trend_50_200"],
                               r["annualized_volatility_63d"],-r["max_drawdown_252d"],
                               r["instrument_id"],r["provider"],r["currency"]))

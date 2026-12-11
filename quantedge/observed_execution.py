@@ -5,10 +5,11 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_EVEN
 from .calendar import exchange_sessions
 from .fx import eur_rate
+from .mkd_history import visible_corporate_actions
 
 
 def load_open_confirmation(connection, order, *, recorded_at,
-                           allow_staged_simulation=False):
+                           allow_staged_simulation=False, fx_provider="ecb"):
     """Return a next-open fill backed by a later available EOD observation.
 
     The order must have been submitted before the next session opens. The fill
@@ -36,9 +37,14 @@ def load_open_confirmation(connection, order, *, recorded_at,
     session = future[0]
     if session.opens_at <= submitted_at or session.closes_at > recorded_at:
         return None
+    actions = visible_corporate_actions(
+        connection, [order["instrument_id"]], start=execution_session,
+        end=execution_session, as_of=recorded_at)
+    if str(order["instrument_id"]) in actions:
+        raise ValueError("visible corporate action blocks simulated fill")
     with connection.cursor() as cursor:
         cursor.execute("""
-            SELECT open, close, currency, quality_status, published_at,
+            SELECT open, high, low, close, volume, currency, quality_status, published_at,
                    first_available_at, ingested_at, revision
             FROM public.eod_bars
             WHERE instrument_id=%s AND provider=%s AND session_date=%s
@@ -53,12 +59,13 @@ def load_open_confirmation(connection, order, *, recorded_at,
         return None
     if len(rows) != 1:
         raise ValueError("ambiguous first post-signal observation")
-    opening, closing, currency, quality, published, available, ingested, revision = rows[0]
+    opening, high, low, closing, volume, currency, quality, published, available, ingested, revision = rows[0]
     if quality not in ("valid", "staged_unverified"):
         raise ValueError("first post-signal observation is unqualified")
     if quality == "staged_unverified" and not allow_staged_simulation:
         raise ValueError("staged_unverified simulation is disabled")
     if (currency != order["currency"] or type(revision) is not int or revision < 0
+            or type(volume) is not int or volume < 0
             or not isinstance(published, datetime) or published.utcoffset() is None
             or not isinstance(available, datetime) or available.utcoffset() is None
             or not isinstance(ingested, datetime) or ingested.utcoffset() is None
@@ -67,13 +74,17 @@ def load_open_confirmation(connection, order, *, recorded_at,
             or available <= session.opens_at):
         raise ValueError("invalid EOD confirmation provenance")
     try:
-        raw_open, raw_close = Decimal(str(opening)), Decimal(str(closing))
+        raw_open, raw_high, raw_low, raw_close = (
+            Decimal(str(value)) for value in (opening, high, low, closing))
     except (ValueError, TypeError, ArithmeticError) as exc:
         raise ValueError("invalid EOD confirmation prices") from exc
-    if any(not value.is_finite() or value <= 0 for value in (raw_open, raw_close)):
+    if (any(not value.is_finite() or value <= 0
+            for value in (raw_open, raw_high, raw_low, raw_close))
+            or raw_high < max(raw_open, raw_low, raw_close)
+            or raw_low > min(raw_open, raw_high, raw_close)):
         raise ValueError("invalid EOD confirmation prices")
     rate = eur_rate(connection, currency, day=execution_session,
-                    as_of=session.opens_at, provider=order["provider"])
+                    as_of=session.opens_at, provider=fx_provider)
     open_eur = (raw_open * rate).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
     close_eur = (raw_close * rate).quantize(Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
     warning = ("SIMULATION ONLY — staged_unverified remains unverified; "
@@ -92,8 +103,11 @@ def load_open_confirmation(connection, order, *, recorded_at,
         "recorded_at": recorded_at.isoformat(),
         "execution_mode": "pending_open_confirmed_by_eod",
         "confirmed_after_execution": True,
-        "raw_open": str(raw_open), "raw_close": str(raw_close),
+        "live_execution_authorized": False,
+        "raw_open": str(raw_open), "raw_high": str(raw_high),
+        "raw_low": str(raw_low), "raw_close": str(raw_close), "volume": volume,
         "eur_rate": str(rate), "fx_as_of": session.opens_at.isoformat(),
+        "fx_provider": fx_provider,
     }
     if quality == "staged_unverified":
         provenance.update(paper_simulation_only=True, simulation_warning=warning)
@@ -113,7 +127,8 @@ def load_open_confirmation(connection, order, *, recorded_at,
     }
 
 
-def load_daily_marks(connection, holdings, *, as_of, allow_staged_simulation=False):
+def load_daily_marks(connection, holdings, *, as_of, allow_staged_simulation=False,
+                     fx_provider="ecb"):
     """Load complete as-known EUR marks for held positions at an EOD cutoff."""
     if (not isinstance(as_of, datetime) or as_of.utcoffset() is None
             or as_of > datetime.now(timezone.utc)
@@ -140,12 +155,24 @@ def load_daily_marks(connection, holdings, *, as_of, allow_staged_simulation=Fal
             if len(sessions) != 1 or sessions[0].closes_at > as_of:
                 raise ValueError("inconsistent completed-session mark calendars")
             session_map[instrument] = sessions[0]
+        action_starts = [context.get("position_start", mark_day)
+                         for context in holdings.values()]
+        if any(type(day) is not date or day > mark_day for day in action_starts):
+            raise ValueError("held position start date is invalid")
+        action_start = min(action_starts)
+        actions = visible_corporate_actions(
+            connection, holdings.keys(), start=action_start, end=mark_day, as_of=as_of)
+        if actions:
+            raise ValueError("visible corporate action blocks portfolio mark")
     for instrument, context in sorted(holdings.items()):
         calendar = context.get("calendar")
         provider = context.get("provider")
         currency = context.get("currency")
         if not calendar or not provider or currency not in ("EUR", "USD"):
             raise ValueError("held position lacks exchange/provider/currency provenance")
+        position_quality = context.get("position_quality_status", "valid")
+        if position_quality not in ("valid", "staged_unverified"):
+            raise ValueError("held position has an unqualified signal")
         expected_session = session_map[instrument]
         with connection.cursor() as cursor:
             cursor.execute("""
@@ -179,26 +206,39 @@ def load_daily_marks(connection, holdings, *, as_of, allow_staged_simulation=Fal
             raise ValueError("invalid daily mark price") from exc
         if not raw_close.is_finite() or raw_close <= 0:
             raise ValueError("invalid daily mark price")
-        rate = eur_rate(connection, currency, day=day, as_of=as_of, provider=provider)
+        rate = eur_rate(connection, currency, day=day, as_of=as_of,
+                        provider=fx_provider)
         prices[str(instrument)] = (raw_close * rate).quantize(
             Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
         item = {
             "source": "MarketDataHub", "provider": provider,
             "instrument_id": str(instrument), "currency": currency,
             "quality_status": quality, "session_date": day.isoformat(),
+            "position_quality_status": position_quality,
             "revision": revision, "published_at": published.isoformat(),
             "first_available_at": available.isoformat(),
             "ingested_at": ingested.isoformat(), "raw_close": str(raw_close),
-            "eur_rate": str(rate), "mark_as_of": as_of.isoformat(),
+            "eur_rate": str(rate), "fx_provider": fx_provider,
+            "mark_as_of": as_of.isoformat(),
             "recorded_at": as_of.isoformat(), "calendar": calendar,
+            "live_execution_authorized": False,
+            "corporate_action_check": {
+                "status": "no_visible_actions", "checked_from": action_start.isoformat(),
+                "checked_through": mark_day.isoformat(), "as_of": as_of.isoformat(),
+            },
         }
         if quality == "staged_unverified":
-            staged = True
             item["paper_simulation_only"] = True
             item["simulation_warning"] = (
                 "SIMULATION ONLY — staged_unverified valuation; data not certified")
+        if position_quality == "staged_unverified":
+            staged = True
+            item["position_paper_simulation_only"] = True
+            item["position_simulation_warning"] = (
+                "staged_unverified — simulation PAPER uniquement, non certifiée")
+        staged |= quality == "staged_unverified"
         provenance[str(instrument)] = item
-    warning = ("SIMULATION ONLY — staged_unverified valuation; data not certified") if staged else ""
+    warning = ("staged_unverified — simulation PAPER uniquement, non certifiée") if staged else ""
     return {"mark_date": mark_day, "prices_eur": prices, "provenance": provenance,
             "quality_status": "staged_unverified" if staged else "valid",
             "simulation_warning": warning}

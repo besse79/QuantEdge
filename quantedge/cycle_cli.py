@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import psycopg
 from .calendar import exchange_sessions
-from .universe import verify_membership
+from .universe import verify_membership, verify_current_membership
 from .scanner import (Candidate, scan, merge_qualified_reports,
                       scan_paper_simulation, merge_paper_simulation_reports)
 from .paper_cycle import run_cycle
@@ -24,12 +24,12 @@ def _latest_common_session(connection, expected_ids, mics, *, as_of):
             FROM public.eod_bars
             WHERE instrument_id = ANY(%s) AND provider='yahoo'
               AND currency IN ('EUR','USD')
-              AND published_at<=%s AND first_available_at<=%s
+              AND published_at<=%s AND first_available_at<=%s AND ingested_at<=%s
               AND session_date<=%s::date
             GROUP BY session_date
             HAVING count(DISTINCT instrument_id)=%s
             ORDER BY session_date DESC
-        """, (expected_ids, as_of, as_of, as_of, len(expected_ids)))
+        """, (expected_ids, as_of, as_of, as_of, as_of, len(expected_ids)))
         possible_days = [row[0] for row in cursor.fetchall()]
     for day in possible_days:
         closes = {}
@@ -58,24 +58,21 @@ def _run_observed_paper(manifest_path):
         mkd.read_only = True
         mkd.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         expected = verify_membership(mkd, manifest, day=membership_day, provider=provider)
+        current_membership = verify_current_membership(
+            mkd, manifest, as_of=now, provider=provider, expected_ids=expected)
         candidates_by_mic = {}
         for members in manifest["markets"].values():
             for member in members:
                 if member.get("currency") not in ("EUR", "USD"):
                     continue
                 mic = member["mic"]
-                with mkd.cursor() as cursor:
-                    cursor.execute("""
-                        SELECT instrument_id FROM public.instrument_identifiers
-                        WHERE provider=%s AND symbol=%s AND mic=%s AND currency=%s
-                          AND valid_from<=%s AND (valid_to IS NULL OR valid_to>%s)
-                    """, (provider, member["symbol"], mic, member["currency"],
-                          membership_day, membership_day))
-                    rows = cursor.fetchall()
-                if len(rows) != 1 or str(rows[0][0]) not in expected:
+                identity = current_membership[
+                    (member["symbol"], mic, member["currency"])]
+                if identity["instrument_id"] not in expected:
                     raise ValueError("ambiguous or unverified market identity")
                 candidates_by_mic.setdefault(mic, []).append(
-                    Candidate(str(rows[0][0]), provider, member["currency"]))
+                    Candidate(identity["instrument_id"], provider,
+                              member["currency"], identity))
         signal_day, closes = _latest_common_session(
             mkd, expected, candidates_by_mic, as_of=now)
         reports = []
@@ -89,7 +86,7 @@ def _run_observed_paper(manifest_path):
         result = run_eod_paper_cycle(
             mkd, paper, report, expected, as_of=now,
             allow_staged_simulation=config["allow_staged_simulation"],
-            authorized=True)
+            authorized=True, fx_provider=config["fx_provider"])
         print(json.dumps(result, default=str, sort_keys=True, allow_nan=False))
 
 def main():

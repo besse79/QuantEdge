@@ -145,13 +145,83 @@ def snapshot(connection):
               AND column_name='quality_status')""")
         has_quality_column=bool(cursor.fetchone()[0])
         staged=False
+        position_quality = {}
         if has_quality_column:
-            cursor.execute("SELECT EXISTS(SELECT 1 FROM qe_paper_trade WHERE quality_status='staged_unverified')")
-            staged=bool(cursor.fetchone()[0])
+            cursor.execute("""
+                SELECT instrument_id,
+                       bool_or(quality_status='staged_unverified') AS has_staged
+                FROM qe_paper_trade GROUP BY instrument_id
+            """)
+            position_quality = {str(instrument): bool(has_staged)
+                                for instrument, has_staged in cursor.fetchall()}
+            staged = any(position_quality.values())
+            cursor.execute("""
+                SELECT event_id,instrument_id,side,quantity,executed_at,
+                       quality_status,simulation_warning
+                FROM qe_paper_trade
+                ORDER BY executed_at DESC,event_id DESC LIMIT 50
+            """)
+            recent_trades = [
+                {"event_id": str(event_id), "instrument_id": str(instrument),
+                 "side": side, "quantity": int(quantity),
+                 "executed_at": executed_at.isoformat(),
+                 "quality_status": quality_status,
+                 "simulation_warning": warning}
+                for (event_id, instrument, side, quantity, executed_at,
+                     quality_status, warning) in cursor.fetchall()
+            ]
+        else:
+            recent_trades = []
+        enriched_positions = []
+        for instrument, quantity in positions:
+            has_staged = position_quality.get(str(instrument), False)
+            enriched_positions.append({
+                "instrument_id": str(instrument), "quantity": int(quantity),
+                "quality_status": ("staged_unverified" if has_staged else
+                                   ("valid" if has_quality_column else None)),
+                "simulation_warning": (
+                    "staged_unverified — simulation PAPER uniquement, non certifiée"
+                    if has_staged else ""),
+            })
+        pending_orders = []
+        cursor.execute("SELECT to_regclass('qe_paper_pending_order')")
+        if cursor.fetchone()[0]:
+            cursor.execute("""
+                SELECT order_id,instrument_id,side,quantity,execution_session,
+                       signal_quality,simulation_warning
+                FROM qe_paper_pending_order WHERE status='pending'
+                ORDER BY execution_session,submitted_at,order_id
+            """)
+            pending_orders = [
+                {"order_id": str(order_id), "instrument_id": str(instrument),
+                 "side": side, "quantity": int(quantity),
+                 "execution_session": execution_session.isoformat(),
+                 "quality_status": signal_quality,
+                 "simulation_warning": warning}
+                for (order_id, instrument, side, quantity, execution_session,
+                     signal_quality, warning) in cursor.fetchall()
+            ]
+        staged = staged or any(item["quality_status"] == "staged_unverified"
+                               for item in pending_orders)
+        latest_mark = None
+        cursor.execute("SELECT to_regclass('qe_paper_mark')")
+        if cursor.fetchone()[0]:
+            cursor.execute("""
+                SELECT mark_date,quality_status,equity,simulation_warning
+                FROM qe_paper_mark ORDER BY mark_date DESC LIMIT 1
+            """)
+            mark = cursor.fetchone()
+            if mark is not None:
+                latest_mark = {"mark_date": mark[0].isoformat(),
+                               "quality_status": mark[1], "equity_eur": str(mark[2]),
+                               "simulation_warning": mark[3]}
+                staged = staged or mark[1] == "staged_unverified"
         return {"cash":str(row[0]),"currency":"EUR",
-                "positions":[{"instrument_id":str(i),"quantity":int(q)} for i,q in positions],
-                "execution_authorized":False,
-                "data_warning":"SIMULATION ONLY — portefeuille fondé sur données staged_unverified; non certifiées" if staged else None}
+                "positions":enriched_positions,"pending_orders":pending_orders,
+                "latest_mark":latest_mark,"recent_trades":recent_trades,
+                "execution_authorized":False,"live_execution_authorized":False,
+                "data_warning":("staged_unverified — simulation PAPER uniquement, non certifiée"
+                                if staged else None)}
 
 def calculate_cash(cash, held, side, quantity, price, fee):
     cash,price,fee=(Decimal(str(v)) for v in (cash,price,fee))
@@ -445,10 +515,13 @@ def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("incomplete mark timestamp provenance") from exc
         row_quality = item.get("quality_status")
+        position_quality = item.get("position_quality_status", "valid")
         mark_days.add(session_day)
         mark_calendars.add(item.get("calendar"))
         if (instrument not in price_map or item.get("source") != "MarketDataHub"
+                or item.get("live_execution_authorized") not in (None, False)
                 or row_quality not in ("valid", "staged_unverified")
+                or position_quality not in ("valid", "staged_unverified")
                 or item.get("instrument_id") != instrument
                 or session_day != mark_date
                 or not item.get("calendar")
@@ -461,7 +534,34 @@ def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
                          or "staged_unverified" not in item.get("simulation_warning", "")))
                 or (row_quality == "valid" and item.get("paper_simulation_only") is True)):
             raise ValueError("invalid mark provenance")
-        has_staged |= row_quality == "staged_unverified"
+        if (position_quality == "staged_unverified"
+                and (item.get("position_paper_simulation_only") is not True
+                     or "staged_unverified" not in item.get("position_simulation_warning", ""))):
+            raise ValueError("staged position requires persistent mark warning")
+        action_check = item.get("corporate_action_check")
+        requires_action_check = (
+            row_quality == "staged_unverified"
+            or position_quality == "staged_unverified"
+            or "fx_provider" in item)
+        if ((row_quality == "staged_unverified"
+             or position_quality == "staged_unverified")
+                and item.get("live_execution_authorized") is not False):
+            raise ValueError("staged mark cannot authorize live execution")
+        if action_check is None and requires_action_check:
+            raise ValueError("mark lacks corporate-action evidence")
+        if action_check is not None:
+            try:
+                checked_from = date.fromisoformat(action_check["checked_from"])
+                checked_through = date.fromisoformat(action_check["checked_through"])
+                checked_as_of = datetime.fromisoformat(action_check["as_of"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError("mark lacks corporate-action evidence") from exc
+            if (action_check.get("status") != "no_visible_actions"
+                    or checked_from > mark_date or checked_through != mark_date
+                    or checked_as_of != recorded or checked_as_of.utcoffset() is None):
+                raise ValueError("mark corporate-action evidence is incomplete")
+        has_staged |= (row_quality == "staged_unverified"
+                       or position_quality == "staged_unverified")
     if len(mark_days) > 1 or None in mark_calendars:
         raise ValueError("portfolio positions do not share one completed mark session")
     if quality_status != ("staged_unverified" if has_staged else "valid"):
@@ -487,7 +587,13 @@ def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
             cash=Decimal(str(row[0]))
             positions=[{"instrument_id":key,"quantity":held[key],
                         "price_eur":str(price_map[key]),
-                        "value_eur":str(price_map[key]*held[key])}
+                        "value_eur":str(price_map[key]*held[key]),
+                        "quality_status": ("staged_unverified"
+                            if provenance[key].get("position_quality_status") == "staged_unverified"
+                            or provenance[key].get("quality_status") == "staged_unverified"
+                            else "valid"),
+                        "simulation_warning": (provenance[key].get("position_simulation_warning")
+                            or provenance[key].get("simulation_warning", ""))}
                        for key in sorted(held)]
             equity=cash+sum((price_map[key]*held[key] for key in held),Decimal(0))
             payload={"mark_date":mark_date.isoformat(),"as_of":as_of.isoformat(),
