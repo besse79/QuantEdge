@@ -392,3 +392,15 @@ are budgeted for replacements. At confirmation the immutable size is checked
 against available funds, the five-position limit and 20% including fees.
 Earlier observed fills and prior marks known by the open can collateralize
 holdings. Missing prices cannot free a slot. Cancellations retain their reason.
+
+### Benchmark review
+
+GET /v2/benchmark verifies a private EXSA.DE archive in QE_V2_BENCHMARK_DIR
+(default benchmark-v2). The manifest digest in current.sha256 selects a JSON
+object containing the dated receipt and two Yahoo probes. The history, each
+probe response and the Financial Times response are content-addressed. The two
+Yahoo endpoints document the same missing session. They count as one provider.
+Only a complete five-session secondary window can be checked. The four anchors
+must match OHLC and volume and the missing row must retain its FT attribution,
+receipt time and unknown publication time. The review fails if the 12-1 score
+changes. It does not update MKD, authorize trading or certify historical coverage.
