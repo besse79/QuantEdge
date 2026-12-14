@@ -1,6 +1,6 @@
 """Read-only daily QuantEdge scan after a successful same-day MKD cycle.
 
-This process calls only QuantEdge's POST /scan route. It has no PAPER, portfolio,
+This process calls only local QuantEdge health, universe and research routes. It has no PAPER, portfolio,
 ledger, or broker calls. A private daily claim plus flock prevents duplicate runs;
 the shared MKD lock prevents a collection from starting while scans are reading.
 """
@@ -11,12 +11,13 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
-from datetime import date, datetime, time as wall_time, timezone
+from datetime import date, datetime, time as wall_time, timezone, timedelta
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlparse
@@ -42,10 +43,53 @@ def _private_directory(path):
     return path
 
 
+def _read_mkd_bus(unit, names):
+    """Use the same user manager via its explicit local session address."""
+    from zoneinfo import ZoneInfo
+    fields = {
+        "mkd-daily-eod.timer": {"LastTriggerUSec": "Timer"},
+        "mkd-daily-eod.service": {"ActiveState": "Unit", "Result": "Service"},
+    }
+    if unit not in fields or not names or not set(names) <= fields[unit].keys():
+        raise ValueError("unexpected upstream property")
+    interface = "org.freedesktop.systemd1"
+
+    def query(operation, *args):
+        data = subprocess.check_output(
+            ["busctl", f"--address=unix:path=/run/user/{os.getuid()}/bus",
+             "--json=short", operation, interface, *args],
+            timeout=8, text=True, stderr=subprocess.PIPE)
+        return json.loads(data)["data"]
+
+    paths = query("call", "/org/freedesktop/systemd1", interface + ".Manager",
+                  "GetUnit", "s", unit)
+    if not isinstance(paths, list) or len(paths) != 1 or not isinstance(paths[0], str):
+        raise RuntimeError("invalid upstream unit")
+    values = {}
+    for name in names:
+        kind = fields[unit][name]
+        value = query("get-property", paths[0], interface + "." + kind, name)
+        if name == "LastTriggerUSec":
+            if type(value) is not int or value < 0:
+                raise RuntimeError("invalid timer timestamp")
+            value = (datetime.fromtimestamp(value // 1000000, ZoneInfo("Europe/Paris"))
+                     .isoformat(sep=" ") if value else "(null)")
+        if not isinstance(value, str) or not value:
+            raise RuntimeError("invalid systemd property")
+        values[name] = value
+    return values
+
+
 def _systemd_properties(unit, names, *, runner=subprocess.run):
-    completed = runner(["systemctl", "--user", "show", unit,
-                        *[f"--property={name}" for name in names]],
-                       capture_output=True, text=True, timeout=10, check=True)
+    try:
+        completed = runner(["systemctl", "--user", "show", unit,
+                            *[f"--property={name}" for name in names]],
+                           capture_output=True, text=True, timeout=10, check=True)
+    except subprocess.CalledProcessError as error:
+        if ("Failed to connect to bus" not in str(error.stderr)
+                or unit not in ("mkd-daily-eod.timer", "mkd-daily-eod.service")):
+            raise
+        return _read_mkd_bus(unit, names)
     result = {}
     for line in completed.stdout.splitlines():
         if "=" in line:
@@ -79,10 +123,16 @@ def _latest_daily_report(evidence_dir, utc_day):
         return None
     stamp, path = max(reports, key=lambda pair: pair[0])
     try:
-        report = json.loads(path.read_text(encoding="utf-8"))
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+            meta = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid()
+                    or meta.st_mode & 0o022):
+                raise RuntimeError("untrusted MKD report file")
+            raw = stream.read()
+        report = json.loads(raw)
     except (OSError, json.JSONDecodeError):
         raise RuntimeError(f"MKD report is unreadable: {path.name}") from None
-    return stamp, path, report, hashlib.sha256(path.read_bytes()).hexdigest()
+    return stamp, path, report, hashlib.sha256(raw).hexdigest()
 
 
 def validate_mkd_report(report, *, utc_day, stamp, min_start_utc="13:00"):
@@ -91,7 +141,8 @@ def validate_mkd_report(report, *, utc_day, stamp, min_start_utc="13:00"):
         raise RuntimeError("latest daily MKD report predates today's scheduled collection")
     if report.get("end_exclusive") != utc_day.isoformat():
         raise RuntimeError("MKD report end_exclusive is not today's UTC date")
-    if report.get("success") is not True:
+    if (report.get("success") is not True or report.get("dry_run", False) is not False
+            or report.get("errors", []) != []):
         raise RuntimeError("MKD report success is not true")
     expected, processed, failed = report.get("expected"), report.get("processed"), report.get("failed")
     if (type(expected) is not int or expected < 1 or type(processed) is not int
@@ -102,17 +153,37 @@ def validate_mkd_report(report, *, utc_day, stamp, min_start_utc="13:00"):
 def wait_for_mkd_success(*, evidence_dir, timer_unit, service_unit, utc_day,
                          paris_day, wait_seconds=5400, poll_seconds=15,
                          runner=subprocess.run, sleep_fn=time.sleep,
-                         monotonic_fn=time.monotonic):
+                         monotonic_fn=time.monotonic, research_fallback=False):
     """Wait for the scheduled MKD completion; never start the MKD service."""
     deadline = monotonic_fn() + wait_seconds
     while True:
-        timer = _systemd_properties(timer_unit, ("LastTriggerUSec",), runner=runner)
-        service = _systemd_properties(service_unit, ("ActiveState", "Result"), runner=runner)
+        try:
+            timer = _systemd_properties(timer_unit, ("LastTriggerUSec",), runner=runner)
+            service = _systemd_properties(service_unit, ("ActiveState", "Result"), runner=runner)
+        except subprocess.CalledProcessError as exc:
+            if (not research_fallback or os.environ.get("QE_ENABLE_PAPER") != "0"
+                    or "Failed to connect to bus" not in str(exc.stderr)):
+                raise
+            latest = _latest_daily_report(evidence_dir, utc_day)
+            if latest:
+                stamp, path, report, digest = latest
+                validate_mkd_report(report, utc_day=utc_day, stamp=stamp)
+                if (report.get("dry_run") is not False or report.get("errors") != []
+                        or report.get("start") != (utc_day - timedelta(days=7)).isoformat()
+                        or path.is_symlink() or path.stat().st_uid != os.getuid()
+                        or path.stat().st_mode & 0o022):
+                    raise RuntimeError("untrusted MKD completion evidence")
+                return dict(path=str(path), sha256=digest, report=report,
+                            generated_at=stamp.isoformat(), source="MKD_REPORT_WITHOUT_USER_BUS")
+            if monotonic_fn() >= deadline:
+                raise TimeoutError("MKD completion unavailable without user bus")
+            sleep_fn(poll_seconds)
+            continue
         active = service["ActiveState"] in ("active", "activating", "reloading")
         if not active and service["ActiveState"] == "failed":
             raise RuntimeError("MKD daily service is in failed state")
         trigger_day = _trigger_day(timer["LastTriggerUSec"])
-        if not active and trigger_day == paris_day:
+        if service["ActiveState"] == "inactive" and trigger_day == paris_day:
             if service["Result"] != "success":
                 raise RuntimeError(f"MKD daily service result is {service['Result']!r}")
             latest = _latest_daily_report(evidence_dir, utc_day)
@@ -265,7 +336,7 @@ def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                                        service_unit=service_unit, utc_day=utc_day,
                                        paris_day=paris_day, wait_seconds=wait_seconds,
                                        poll_seconds=poll_seconds, runner=runner,
-                                       sleep_fn=sleep_fn, monotonic_fn=monotonic_fn)
+                                       sleep_fn=sleep_fn, monotonic_fn=monotonic_fn, research_fallback=True)
             state["mkd_report"] = {key: mkd[key] for key in ("path", "sha256", "generated_at")}
             # Shared flock coordinates with MKD's exclusive daily-eod.lock. If a
             # collection raced with the status check, fail rather than scan it.
@@ -278,11 +349,17 @@ def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                     fcntl.flock(source_lock.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
                 except BlockingIOError:
                     raise RuntimeError("MKD collection is concurrent with scanner startup") from None
+                latest = _latest_daily_report(evidence_dir, utc_day)
+                if not latest or latest[3] != mkd["sha256"] or str(latest[1]) != mkd["path"]:
+                    raise RuntimeError("MKD evidence changed before shared lock")
+                if mkd.get("source") == "MKD_REPORT_WITHOUT_USER_BUS":
+                    state["mkd_report"]["source"] = mkd["source"]
                 health = _request_json(opener, api_base, "/health", timeout=10)
                 if health.get("status") != "ok" or health.get("mode") != "research_only":
                     raise RuntimeError("QuantEdge API is not healthy in research_only mode")
                 scan_now = now_fn()
-                if scan_now.utcoffset() is None or scan_now.astimezone(timezone.utc).date() != utc_day:
+                if (scan_now.utcoffset() is None or scan_now.astimezone(timezone.utc).date() != utc_day
+                        or latest[0] > scan_now):
                     raise RuntimeError("scanner clock crossed UTC session date or is naive")
                 if markets is None:
                     universe = _request_json(opener, api_base, "/scan-markets", timeout=20)
@@ -334,8 +411,12 @@ def run_daily_scan(*, api_base, evidence_dir, state_dir, mkd_lock_path,
                     summary["report_sha256"] = hashlib.sha256(_json_bytes(report)).hexdigest()
                     observed = _request_json(opener, api_base, "/research-scan",
                                              payload={"mic": mic}, timeout=600)
+                    received_at = now_fn()
+                    if (received_at.utcoffset() is None or received_at < scan_now or
+                            received_at.astimezone(timezone.utc).date() != utc_day):
+                        raise RuntimeError("invalid observed research response clock")
                     observed_summary = _summarize_observed_research(
-                        mic, observed, now=scan_now)
+                        mic, observed, now=received_at)
                     if expected_candidates is not None and observed_summary["unique_candidates"] != expected_candidates:
                         raise RuntimeError(f"{mic} observed scan does not reconcile with the MKD candidate universe")
                     observed_summary["report_sha256"] = hashlib.sha256(
