@@ -202,6 +202,7 @@ class PortfolioBacktestRequest(BaseModel):
     max_positions: int = Field(default=5, ge=1, le=50)
     max_position_weight: float = Field(default=0.20, gt=0, le=1, allow_inf_nan=False)
     fee_per_order: float = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
+    fractional: bool = Field(default=False, strict=True)
     slippage_bps: int = Field(default=0, ge=0, le=10000)
 
 @app.post("/portfolio-backtest")
@@ -228,12 +229,18 @@ def portfolio_backtest(request: PortfolioBacktestRequest):
         reason_code = "dated_universe_snapshot_unverified"
         detail = str(exc)
     else:
-        # Membership approval is necessary but not sufficient: the current service
-        # has no point-in-time signal replay adapter that joins these snapshots to
-        # each session's as-known MKD bars and FX revisions.
-        reason_code = "point_in_time_signal_replay_unavailable"
-        detail = (f"Snapshots approuvés disponibles pour {len(series)} séances, mais le raccordement des barres/FX point-in-time "
-                  "au scanner historique n'est pas implémenté.")
+        from .v2.replay import read_reviewed, replay
+        try:
+            panel, digest = read_reviewed(os.environ.get("QE_REPLAY_ARCHIVES"), request.mic,
+                                          request.start, request.end)
+            result = replay(panel, series, sessions, request)
+            return dict(result, archive_sha256=digest)
+        except FileNotFoundError:
+            reason_code = "point_in_time_signal_replay_unavailable"
+            detail = "Archive de marché point-in-time approuvée indisponible pour cette période."
+        except (OSError, ValueError, ArithmeticError, TypeError, KeyError, IndexError, AttributeError):
+            reason_code = "point_in_time_signal_replay_unverified"
+            detail = "Archive, composition, chronologie ou risque non validé."
     return {"status":"NO_GO","mode":"research_only","market":request.mic,
             "start":request.start.isoformat(),"end":request.end.isoformat(),
             "sessions_requested":len(sessions),"initial_cash_eur":request.initial_cash,

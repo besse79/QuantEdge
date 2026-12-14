@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from urllib.parse import urlsplit
 from datetime import date, datetime
 from pathlib import Path
 from uuid import UUID
@@ -48,6 +49,8 @@ def load_approved_series(directory, approvals_path, *, mic, sessions):
         raise ValueError("no approved historical universe for market")
 
     series = {}
+    identities = {}
+    listings = {}
     for day in days:
         path = base / mic / f"{day.isoformat()}.json"
         try:
@@ -56,9 +59,10 @@ def load_approved_series(directory, approvals_path, *, mic, sessions):
             raise FileNotFoundError(f"dated universe snapshot missing: {day.isoformat()}") from None
         digest = hashlib.sha256(raw).hexdigest()
         approval = approvals.get(day.isoformat())
+        approved_timestamp = None
         if isinstance(approval, dict):
             approved_at = approval.get("approved_at")
-            if (approval.get("sha256") != digest or not approval.get("approver")
+            if (approval.get("sha256") != digest or not isinstance(approval.get("approver"), str) or not approval["approver"].strip()
                     or not isinstance(approved_at, str)):
                 raise ValueError(f"dated universe snapshot is not approved: {day.isoformat()}")
             try:
@@ -89,7 +93,7 @@ def load_approved_series(directory, approvals_path, *, mic, sessions):
                 raise ValueError(f"MKD snapshot lacks capture timestamp: {day.isoformat()}") from None
             if (captured_at.utcoffset() is None or session_close.utcoffset() is None
                     or available_after.utcoffset() is None or session_close.date() != day
-                    or captured_at < available_after
+                    or available_after < session_close or captured_at < available_after
                     or captured_at.astimezone(session_close.tzinfo).date() != day
                     or doc.get("source_relation") != "public.instruments+public.instrument_identifiers"
                     or doc.get("universe_kind") != "MKD_ACTIVE_LISTINGS"):
@@ -106,6 +110,9 @@ def load_approved_series(directory, approvals_path, *, mic, sessions):
         elif (isinstance(doc.get("source_url"), str)
               and doc["source_url"].startswith("https://")):
             source_url = doc["source_url"]
+            parsed = urlsplit(source_url)
+            if not parsed.hostname or parsed.username or parsed.password:
+                raise ValueError("invalid membership provenance")
         else:
             raise ValueError(f"dated universe snapshot lacks provenance or members: {day.isoformat()}")
         members, seen = [], set()
@@ -123,10 +130,16 @@ def load_approved_series(directory, approvals_path, *, mic, sessions):
             key = (instrument_id, symbol, member_mic, currency)
             if key in seen:
                 raise ValueError(f"duplicate universe member: {day.isoformat()}")
+            listing = symbol.strip().upper()
+            if (listing != symbol or identities.setdefault(instrument_id, (listing, currency)) != (listing, currency)
+                    or listings.setdefault(listing, instrument_id) != instrument_id):
+                raise ValueError("ambiguous membership identity, dated lineage required")
             seen.add(key)
             members.append({"instrument_id": instrument_id, "symbol": symbol,
                             "mic": member_mic, "currency": currency})
-        series[day] = {"members": tuple(members), "snapshot_sha256": digest,
+        series[day] = {"approved_at": approved_timestamp, "snapshot_day": day,
+                       "external": source_url != "MarketDataHub",
+                       "members": tuple(members), "snapshot_sha256": digest,
                        "source_url": source_url, "source_sha256": doc["source_sha256"],
                        "universe_kind": doc.get("universe_kind", "external_membership")}
     return series

@@ -351,3 +351,30 @@ revisions. Identical replay returns the same receipt. Partial archives,
 future observations, issuer or amount mismatches and double-credit claims
 fail closed. The adjusted-close residual is a price-relative feed diagnostic.
 Rounded amounts are never accepted as nominal payment instructions.
+
+### Reviewed point-in-time portfolio replay
+
+The optional API adapter for POST /portfolio-backtest requires an operator
+archive in QE_REPLAY_ARCHIVES in addition to the snapshot registry. Keys in
+approvals.json are MIC/start/end (ISO dates). Each record pins sha256,
+reviewer and reviewed_at. Store the immutable JSON as <sha256>.json.
+Protect this directory from the application writer. The operator must verify
+the producer, sources and completeness independently. The server never
+accepts client-supplied approvals. See tests/test_v2_replay.py for the
+wire format and a deterministic request.
+
+Every decision uses the dated OFFICIAL_CONSTITUENTS snapshot and only the
+252 preceding sessions plus the signal session. The adapter requires raw,
+validated MKD bars and opening FX rates (at most four days old) by the
+applicable cutoff. Price and FX vintages are fixed for the replay. Only a
+common calendar with uninterrupted histories across the union of members
+is supported. A listing change, missing history or any event requiring
+adjustment blocks this path. The market panel must include an independently
+reviewed empty action window for each listing. Preserve and report all
+excluded intervals. A blocked interval has no assigned return.
+
+The adapter requires EUR 500, at most five positions and at most 20 percent
+per position. Fees and slippage are explicit request parameters. Fractional
+quantity is optional. Excluded members leave at the next available shared
+opening. A successful response is exploratory, without PAPER eligibility.
+The existing portfolio reader returns NO_GO when either registry is missing.

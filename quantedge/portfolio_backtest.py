@@ -62,7 +62,7 @@ class PortfolioSnapshot:
     day: date
     cash_eur: float
     equity_eur: float
-    positions: dict[str, int]
+    positions: dict[str, int | Decimal]
     exposure_eur: float
     quality_statuses: tuple[str, ...]
 
@@ -201,8 +201,8 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                     if fractional:
                         reference_with_slip=(signal_close*(Decimal(1)+Decimal(slippage_bps)/10000)).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
                         quantity=((signal_equity*weight-fee)/reference_with_slip).quantize(Decimal("0.000001"),rounding=ROUND_FLOOR)
-                        if quantity*fill+fee > signal_equity*weight:
-                            continue
+                    if quantity*fill+fee > signal_equity*weight:
+                        continue
                     if quantity <= 0 or quantity*fill+fee > cash:
                         continue
                     cash -= quantity*fill+fee
