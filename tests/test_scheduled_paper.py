@@ -47,7 +47,13 @@ class ScheduledPaperTests(unittest.TestCase):
                 returncode=0))
             with patch("scripts.scheduled_paper.wait_for_mkd_success",
                        return_value={"sha256": "a"*64, "success": True}):
-                result = run_scheduled_paper(now=now, environ=env, runner=runner)
+                with patch("scripts.scheduled_paper.require_paper_review", side_effect=ValueError("PAPER blocked")):
+                    self.assertRaisesRegex(ValueError, "PAPER blocked", run_scheduled_paper,
+                                           now=now, environ=env, runner=runner)
+                runner.assert_not_called()
+                self.assertFalse(list(state.glob("*.json")))
+                with patch("scripts.scheduled_paper.require_paper_review"), patch("scripts.scheduled_paper.approved_manifest"):
+                    result = run_scheduled_paper(now=now, environ=env, runner=runner)
             self.assertEqual(result["status"], "success")
             self.assertEqual(result["trade_count"], 0)
             self.assertEqual(result["result_status"], "recorded")

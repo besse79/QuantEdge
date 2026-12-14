@@ -68,3 +68,14 @@ class Approval(TestCase):
         ]
         self.assertRaisesRegex(ValueError, "changed instrument", verify_current_membership,
                                db,self.manifest,as_of=self.now,provider="yahoo",expected_ids=set(ids))
+
+    def test_denial_applies_even_to_matching_registry(self):
+        from quantedge.v2.review import require_paper_review
+        evidence = dict(reference_sha256=self.digest, mode="prospective", individual=1,
+                        global_blocks=[], exclusions={}, state="ADMITTED", paper_eligible=True)
+        with patch("quantedge.v2.review.review", return_value=evidence):
+            self.assertRaisesRegex(ValueError, "OUT_OF_SAMPLE", require_paper_review, self.digest)
+            evidence["out_of_sample_approved"] = True
+            self.assertRaisesRegex(ValueError, "MISMATCH", require_paper_review, "0"*64)
+            evidence["mode"] = "historical"
+            self.assertRaisesRegex(ValueError, "PROSPECTIVE_REQUIRED", require_paper_review, self.digest)

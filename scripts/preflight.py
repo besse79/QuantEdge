@@ -5,7 +5,7 @@ from datetime import datetime, timezone, date
 from pathlib import Path
 import psycopg
 from quantedge.v2.membership import approved_manifest
-from quantedge.v2.review import review
+from quantedge.v2.review import readiness, review
 from quantedge.paper_authorization import require_observed_paper_configuration
 from quantedge.paper_benchmark import load_benchmark_policy
 from quantedge.universe import verify_membership, verify_current_membership
@@ -25,18 +25,6 @@ def inspect_manifest(path, now, db):
     ids = verify_membership(db, manifest, day=day, provider='yahoo')
     verify_current_membership(db, manifest, as_of=now, provider='yahoo', expected_ids=ids)
     return True
-
-def readiness(evidence):
-    blocks = list(evidence["global_blocks"])
-    blocks.extend(k for k, count in evidence["exclusions"].items() if count)
-    if evidence["state"] != "ADMITTED" or not evidence["individual"]:
-        blocks.append("UNIVERSE_INSUFFICIENT")
-    if evidence.get("out_of_sample_approved") is not True:
-        blocks.append("NO_INDEPENDENT_OUT_OF_SAMPLE_APPROVAL")
-    if evidence.get("paper_eligible") is not True:
-        blocks.append("NO_PAPER_ADMISSION")
-    return blocks
-
 
 def check():
     now = datetime.now(timezone.utc)

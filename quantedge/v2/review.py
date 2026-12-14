@@ -123,3 +123,28 @@ def review(folder: Path, *, historical=False, details=False):
             for row in result["rows"]
         ]
     return output
+
+
+def readiness(evidence):
+    blocks = list(evidence["global_blocks"])
+    blocks.extend(k for k, count in evidence["exclusions"].items() if count)
+    if evidence["state"] != "ADMITTED" or not evidence["individual"]:
+        blocks.append("UNIVERSE_INSUFFICIENT")
+    if evidence.get("out_of_sample_approved") is not True:
+        blocks.append("NO_INDEPENDENT_OUT_OF_SAMPLE_APPROVAL")
+    if evidence.get("paper_eligible") is not True:
+        blocks.append("NO_PAPER_ADMISSION")
+    return blocks
+
+
+def require_paper_review(digest):
+    """Enforce the same evidence at every entry point, including direct CLI calls."""
+    folder = Path(__file__).resolve().parents[2] / "admission-v2"
+    evidence = review(folder)
+    blocks = readiness(evidence)
+    if evidence.get("reference_sha256") != digest:
+        blocks.append("MEMBERSHIP_MISMATCH")
+    if evidence.get("mode") != "prospective":
+        blocks.append("PROSPECTIVE_REQUIRED")
+    if blocks:
+        raise ValueError("PAPER blocked " + ", ".join(sorted(set(blocks))))

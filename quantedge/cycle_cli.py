@@ -1,5 +1,7 @@
 """Run a PAPER cycle from a dated, independently approved membership manifest."""
 import argparse
+from hashlib import sha256
+from .v2.review import require_paper_review
 import os
 from .v2.membership import approved_manifest
 import json
@@ -102,6 +104,8 @@ def _latest_common_session(connection, expected_ids, mics, *, as_of):
 def _run_observed_paper(manifest_path, expected=None, schedule=None):
     config = require_observed_paper_configuration()
     now = datetime.now(timezone.utc)
+    expected = expected or sha256(Path(manifest_path).read_bytes()).hexdigest()
+    require_paper_review(expected)
     manifest = approved_manifest(manifest_path, expected, os.environ.get("QE_MEMBERSHIP_APPROVALS"), now)
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
@@ -170,7 +174,9 @@ def main():
         raise SystemExit("PAPER execution disabled")
     config = require_isolated_paper_configuration()
     now=datetime.now(timezone.utc)
-    manifest=approved_manifest(args.manifest, args.manifest_sha256,
+    digest = args.manifest_sha256 or sha256(Path(args.manifest).read_bytes()).hexdigest()
+    require_paper_review(digest)
+    manifest=approved_manifest(args.manifest, digest,
                                os.environ.get("QE_MEMBERSHIP_APPROVALS"), now)
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
