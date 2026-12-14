@@ -49,7 +49,7 @@ class PortfolioTrade:
     executed_at: datetime
     instrument_id: str
     side: str
-    quantity: int
+    quantity: int | Decimal
     reference_price_eur: float
     price_eur: float
     fee_eur: float
@@ -71,8 +71,8 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                            initial_cash=500, max_positions=5,
                            max_position_weight=0.20, fee_per_order=0,
                            slippage_bps=0, allow_staged_simulation=False,
-                           benchmark_eur=None):
-    """Replay ranked positive scores with integer shares and no look-ahead.
+                           benchmark_eur=None, fractional=False):
+    """Replay ranked positive scores with optional fractional shares and no look-ahead.
 
     The caller supplies scanner snapshots and calendar-complete MKD daily bars.
     Missing sessions fail closed. USD bars must include a point-in-time EUR rate;
@@ -161,6 +161,8 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
     def eur(value, row):
         return (Decimal(str(value))*Decimal(str(row.fx_eur_rate))).quantize(Decimal("0.00000001"))
 
+    if type(fractional) is not bool:
+        raise ValueError("fractional must be boolean")
     cash, holdings, entry_cost = cash0, {}, {}
     realized = []
     trades, snapshots = [], []
@@ -183,6 +185,8 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                     reference=eur(row.open,row)
                     fill=(reference*(Decimal(1)-Decimal(slippage_bps)/10000)).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
                     qty=holdings.pop(iid)
+                    if cash + fill*qty < fee:
+                        raise ValueError("unfunded sale")
                     cash += fill*qty-fee
                     realized.append(fill*qty-fee-entry_cost.pop(iid)*qty)
                     trades.append(PortfolioTrade(day,row.open_at,iid,"SELL",qty,float(reference),float(fill),float(fee),float((reference-fill)*qty),previous))
@@ -194,6 +198,11 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                     row=indexed[iid][day]
                     reference=eur(row.open,row)
                     fill=(reference*(Decimal(1)+Decimal(slippage_bps)/10000)).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
+                    if fractional:
+                        reference_with_slip=(signal_close*(Decimal(1)+Decimal(slippage_bps)/10000)).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
+                        quantity=((signal_equity*weight-fee)/reference_with_slip).quantize(Decimal("0.000001"),rounding=ROUND_FLOOR)
+                        if quantity*fill+fee > signal_equity*weight:
+                            continue
                     if quantity <= 0 or quantity*fill+fee > cash:
                         continue
                     cash -= quantity*fill+fee

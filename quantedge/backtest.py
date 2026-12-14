@@ -23,7 +23,7 @@ class Bar:
 class Trade:
     day: date
     side: str
-    quantity: int
+    quantity: int | Fraction
     price: float
     fee: float
 
@@ -32,7 +32,7 @@ class Trade:
 class Snapshot:
     day: date
     cash: float
-    quantity: int
+    quantity: int | Fraction
     equity: float
 
 
@@ -42,7 +42,7 @@ class ExecutionDecision:
     execution_day: date
     target: bool
     outcome: str
-    requested_quantity: int
+    requested_quantity: int | Fraction
     sizing_price: float | None
     execution_price: float
 
@@ -60,7 +60,7 @@ def backtest(
     *,
     initial_cash: float = 500.0,
     fee_per_order: float = 0.0,
-    sizing: str = "signal_close",
+    sizing: str = "signal_close", fractional: bool = False,
 ) -> BacktestResult:
     """Run one-instrument all-in PAPER simulation with next-open execution.
 
@@ -89,6 +89,8 @@ def backtest(
     if sizing == "signal_close" and any(day not in closes for day in signals):
         raise ValueError("signal-close sizing requires a bar for every signal")
     # Account for quoted decimal values exactly until constructing the report.
+    if type(fractional) is not bool:
+        raise ValueError("fractional must be boolean")
     cash, fee, quantity = Fraction(str(initial_cash)), Fraction(str(fee_per_order)), 0
     trades: list[Trade] = []
     snapshots: list[Snapshot] = []
@@ -106,7 +108,9 @@ def backtest(
             outcome, requested, sizing_price = "already_at_target", 0, None
             if target and quantity == 0:
                 sizing_price = closes[signal_day] if sizing == "signal_close" else bar.open
-                amount = max(0, (cash - fee) // Fraction(str(sizing_price)))
+                scale = 1000000 if fractional else 1
+                amount = max(0, ((cash - fee)*scale) // Fraction(str(sizing_price)))
+                if fractional: amount = Fraction(amount,scale)
                 try:
                     if not isfinite(float(amount)):
                         raise ValueError("nonfinite position quantity")

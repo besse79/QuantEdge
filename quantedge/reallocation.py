@@ -3,7 +3,9 @@ from decimal import Decimal
 from uuid import UUID, uuid5, NAMESPACE_URL
 
 def rebalance(account, ranked, prices, *, session, fee=0, max_positions=5,
-              simulation_only=False, reserved_cash=0, use_sale_proceeds=True):
+              simulation_only=False, reserved_cash=0, use_sale_proceeds=True, fractional=False):
+    if type(fractional) is not bool:
+        raise ValueError("fractional must be boolean")
     cash=Decimal(str(account["cash"]))
     fee=Decimal(str(fee))
     reserved_cash=Decimal(str(reserved_cash))
@@ -26,7 +28,8 @@ def rebalance(account, ranked, prices, *, session, fee=0, max_positions=5,
     for p in account["positions"]:
         key=str(UUID(str(p["instrument_id"])))
         q=p["quantity"]
-        if key in held or type(q) is not int or q<=0 or key not in rows:
+        if fractional and type(q) in (str,int,Decimal): q=Decimal(q)
+        if key in held or (type(q) is not int and not (fractional and isinstance(q,Decimal) and q.is_finite() and q.as_tuple().exponent>=-6)) or q<=0 or key not in rows:
             raise ValueError("unqualified holding")
         held[key]=q
     targets=sorted((k for k,r in rows.items()
@@ -41,7 +44,9 @@ def rebalance(account, ranked, prices, *, session, fee=0, max_positions=5,
         raise ValueError("invalid execution price")
     equity=cash+sum((px[k]*q for k,q in held.items()),Decimal(0))
     budget=equity*Decimal("0.20")
-    desired={k:int(budget/px[k]) for k in targets}
+    def size(amount):
+        return amount.quantize(Decimal("0.000001"),rounding="ROUND_DOWN") if fractional else int(amount)
+    desired={k:size(max(Decimal(0),budget-(fee if fractional else 0))/px[k]) for k in targets}
     orders=[]
     def add(k,side,q):
         orders.append(dict(event_id=str(uuid5(NAMESPACE_URL,f"qe:{session}:{k}:{side}")),instrument_id=k,side=side,quantity=q))
@@ -54,7 +59,7 @@ def rebalance(account, ranked, prices, *, session, fee=0, max_positions=5,
     available_cash = max(Decimal(0), Decimal(str(account["cash"])) - reserved_cash)
     for k in targets:
         buying_power = cash if use_sale_proceeds else available_cash
-        n=min(desired[k]-held.get(k,0),int(max(Decimal(0),buying_power-fee)/px[k]))
+        n=min(desired[k]-held.get(k,0),size(max(Decimal(0),buying_power-fee)/px[k]))
         if n>0:
             cash-=px[k]*n+fee
             available_cash-=px[k]*n+fee

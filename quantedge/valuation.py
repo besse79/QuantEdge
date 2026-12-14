@@ -25,7 +25,7 @@ def value_portfolio(connection, account, *, day, as_of, provider, fx_provider):
             if status!="valid" or not close.is_finite() or close<=0 or (day-session).days>4:
                 raise ValueError("invalid or stale quote")
             rate=eur_rate(connection,currency,day=day,as_of=as_of,provider=fx_provider)
-            value=convert_to_eur(close*position["quantity"],rate)
+            value=convert_to_eur(close*Decimal(str(position["quantity"])),rate)
             total+=value
             positions.append(dict(position,price=str(close),currency=currency,value_eur=str(value),session=str(session)))
         except ValueError as exc:
