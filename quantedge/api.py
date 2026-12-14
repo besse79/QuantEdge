@@ -456,3 +456,26 @@ def benchmark_review():
         return review(Path(os.environ.get("QE_V2_BENCHMARK_DIR", "benchmark-v2")))
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError):
         raise HTTPException(503, detail="Benchmark evidence unavailable or inconsistent") from None
+
+
+@app.get("/v2/corporate-actions/{instrument_id}")
+def instrument_actions(instrument_id: str):
+    """Events in the last reviewed partition. An empty set never certifies absence."""
+    from uuid import UUID
+    import psycopg
+    from .v2.history import history
+
+    try:
+        if str(UUID(instrument_id)) != instrument_id:
+            raise ValueError()
+    except ValueError:
+        raise HTTPException(422, detail="Invalid instrument") from None
+    try:
+        with psycopg.connect(os.environ["QE_PAPER_DSN"], connect_timeout=5,
+                             options="-c statement_timeout=5000") as db:
+            db.read_only = True
+            db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            folder = Path(os.environ.get("QE_ACTION_HISTORY_DIR", "action-history"))
+            return history(db, folder, instrument_id)
+    except (OSError, psycopg.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise HTTPException(503, detail="Inconsistent event history") from None

@@ -404,3 +404,12 @@ Only a complete five-session secondary window can be checked. The four anchors
 must match OHLC and volume and the missing row must retain its FT attribution,
 receipt time and unknown publication time. The review fails if the 12-1 score
 changes. It does not update MKD, authorize trading or certify historical coverage.
+
+GET /v2/corporate-actions/{instrument_id} displays the latest reviewed partition
+for one canonical UUID. It compares all revision IDs and source digests with the
+database receipt before returning individual dates, warnings and dispositions.
+The private QE_ACTION_HISTORY_DIR (default action-history) stores the reviewed
+body under its SHA-256 and a lineage.sha256 pointer to a dated issuer index.
+Only documentary observations available by the review cutoff may be used.
+A ticker change does not authorize splicing returns. No matching event in this
+partition provides no assurance that the instrument had no corporate actions.

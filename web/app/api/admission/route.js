@@ -10,12 +10,13 @@ export async function GET(request) {
     return data;
   }
   try {
-    const [review, events] = await Promise.all([
+    const [review, events, benchmark] = await Promise.all([
       read("/v2/admission?details=true&historical=" + historical),
       read("/v2/corporate-actions").catch(() => null),
+      read("/v2/benchmark").catch(() => null),
     ]);
     if (!Array.isArray(review.instruments) || review.instruments.length !== review.studied) throw Error();
-    return Response.json({review, events}, {headers:{"Cache-Control":"no-store"}});
+    return Response.json({review, events, benchmark}, {headers:{"Cache-Control":"no-store"}});
   } catch {
     return Response.json({detail:"Contrôle indisponible"}, {status:503});
   }

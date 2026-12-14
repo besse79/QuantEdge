@@ -31,7 +31,7 @@ export default function Admission() {
   function reload(next) {
     setMode(next); setData(null); setPage(0); setFilter(""); refresh(i => i+1);
   }
-  const {review:r, events:e} = data || {};
+  const {review:r, events:e, benchmark:b} = data || {};
   const rows = r?.instruments.filter(x =>
     [x.symbol,x.id,x.mic,x.currency,x.sector].join(" ").toLowerCase().includes(query.trim().toLowerCase())
     && (!filter || x.data.includes(filter))) || [];
@@ -63,6 +63,11 @@ export default function Admission() {
       <h2>Opérations sur titres</h2>
       {e ? <p>{e.total} dossiers au {stamp(e.as_of)} à Paris, dont {e.counts.EXACT || 0} concordances exactes et {e.counts.THREE_DECIMAL_CANDIDATE || 0} rapprochements possibles par arrondi. Aucun crédit ni ajustement autorisé.</p>
          : <p role="alert">Registre indisponible.</p>}
+      <details>
+        <summary>Contrôle du benchmark européen</summary>
+        {b ? <p>{b.symbol} au {b.as_of} · {b.primary_bars} séances Yahoo sur {b.sessions}. Séance du {b.day} fournie par {b.supplement}, clôture de {b.close.toFixed(2)} EUR. {b.matched_anchors} séances voisines concordantes. Réception le {stamp(b.observed_at)} à Paris, publication inconnue. Usage de recherche uniquement.</p>
+           : <p>Contrôle indisponible.</p>}
+      </details>
       <h2>Motifs par instrument</h2>
       <div className="review-controls">
         <label>Recherche<input type="search" placeholder="Symbole, place, secteur" value={query} onChange={ev => {setQuery(ev.target.value); setPage(0)}} /></label>
@@ -78,6 +83,7 @@ export default function Admission() {
           <p>{x.sector || "Secteur inconnu"}</p>
           <p>{x.data.map(label).join(" · ")}</p>
           <small>{x.mkd550 == null ? "Historique non évalué" : x.mkd550 ? "550 jours couverts" : "Historique incomplet sur 550 jours"}</small>
+          <History key={revision+"-"+mode} id={x.id}/>
         </article>)}</div>
       <div className="review-controls">
         <button disabled={!page} onClick={() => setPage(page-1)}>Précédent</button>
@@ -86,4 +92,39 @@ export default function Admission() {
       </div>
     </>}
   </main>;
+}
+
+function History({id}) {
+  const [detail, setDetail] = useState(null);
+  const [busy, setBusy] = useState(false);
+  async function load() {
+    if (detail) {setDetail(null); return;}
+    setBusy(true);
+    try {
+      const response = await fetch("/api/admission/" + id, {cache:"no-store"});
+      if (!response.ok) throw Error();
+      setDetail(await response.json());
+    } catch {setDetail({error:true});}
+    finally {setBusy(false);}
+  }
+  const link = detail?.lineage;
+  return <div className="qe-history">
+    <button type="button" onClick={load} aria-expanded={!!detail} disabled={busy}>
+      {busy ? "Lecture…" : detail ? "Fermer le dossier" : "Voir les opérations"}
+    </button>
+    {detail?.error && <p role="alert">Dossier indisponible.</p>}
+    {detail?.events && <div>
+      <p>Revue du {stamp(detail.as_of)} à Paris. Couverture non certifiée.</p>
+      {link && <p><strong>{link.previous} → {link.current}</strong> le {link.transition} · {link.filings} dépôts · historiques séparés</p>}
+      {!detail.events.length && <p>Aucune opération dans ce relevé.</p>}
+      {detail.events.map((event,i) => <section key={i}>
+        <strong>{event.effective} · {event.resolution}</strong>
+        {event.flags.includes("FOREIGN_IDENTITY") && <p>Autre émetteur · rejet</p>}
+        <p>Annonce {event.announcement || "inconnue"} · Publication {event.published_at ? stamp(event.published_at) : "inconnue"}</p>
+        <p>Observation disponible le {stamp(event.available_at)} · Preuves réunies le {stamp(event.evidence_at)} à Paris</p>
+        <p>Date de paiement documentée {event.payment || "inconnue"}</p>
+        <small>{event.flags.join(" · ")}</small>
+      </section>)}
+    </div>}
+  </div>;
 }
