@@ -14,6 +14,8 @@ from zoneinfo import ZoneInfo
 
 from quantedge.calendar import exchange_sessions
 from quantedge.v2.receipt import claim
+from quantedge.v2.review import require_paper_review
+from quantedge.v2.membership import approved_manifest
 from quantedge.v2.replay import unique
 from quantedge.paper_authorization import (require_isolated_paper_configuration,
                                            require_observed_paper_configuration)
@@ -155,6 +157,13 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                         raise RuntimeError("existing PAPER cycle state is corrupt; refusing replay") from None
                     return {"status": "duplicate_skipped", "execution_day": execution_day.isoformat(),
                             "prior_status": existing.get("status"), "execution_authorized": False}
+                digest = hashlib.sha256(raw).hexdigest()
+                try:
+                    require_paper_review(digest)
+                    approved_manifest(path, digest, env.get("QE_MEMBERSHIP_APPROVALS"), now)
+                except (ValueError, KeyError, TypeError, OSError) as exc:
+                    last_error = str(exc)
+                    continue
                 state = {"status": "running", "execution_day": execution_day.isoformat(),
                          "started_at": now.isoformat(),
                          "manifest_sha256": hashlib.sha256(raw).hexdigest(),

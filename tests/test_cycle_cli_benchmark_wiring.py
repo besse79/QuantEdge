@@ -58,7 +58,13 @@ class CycleCliBenchmarkWiringTests(unittest.TestCase):
                                             "ranked": [], "rejected": []}), \
                  patch.object(cycle_cli, "run_eod_paper_cycle", return_value={"status": "recorded"}) as cycle:
                 clock.now.return_value = now
-                cycle_cli._run_observed_paper(str(manifest_path))
+                with patch.object(cycle_cli, "require_paper_review", side_effect=ValueError("PAPER blocked")):
+                    self.assertRaisesRegex(ValueError, "PAPER blocked", cycle_cli._run_observed_paper, str(manifest_path))
+                    cycle.assert_not_called()
+                    cycle_cli.psycopg.connect.assert_not_called()
+                with patch.object(cycle_cli, "require_paper_review") as guard:
+                    cycle_cli._run_observed_paper(str(manifest_path))
+                    guard.assert_called_once()
         self.assertIs(cycle.call_args.kwargs["fractional"], True)
         self.assertEqual(cycle.call_args.kwargs["fee"], 0.5)
         load_policy.assert_called_once()
