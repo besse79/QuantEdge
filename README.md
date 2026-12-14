@@ -270,3 +270,19 @@ The cycle runner never executes DDL; it fails closed until pending-order,
 cycle-claim, mark, and trade-provenance schema is present. For rollback, stop
 the release timer and restore the pre-migration backup into the isolated PAPER
 database; do not delete or rewrite existing trade history.
+
+### Optional six-decimal simulation
+
+Integer sizing remains the default. Pass a boolean `fractional=True` to the Python
+allocation, rebalance or backtest functions to request six-decimal sizing.
+The ledger returns whole units as integers and fractional quantities as decimal
+strings. Pending and confirmed quantities must both support six decimal places.
+
+Before upgrading a legacy bigint ledger, stop writers in a maintenance window,
+back up and test restore the dedicated quantedge_paper database, then run
+`psql -X -v ON_ERROR_STOP=1 -d quantedge_paper -f scripts/migrations/fractional.sql`
+on that database's socket. The migration keeps the original columns, is atomic
+and skips already migrated tables. New installations use the numeric schema.
+Revert code only if no fractional fills or intents exist. Otherwise keep numeric
+readers and fix forward. Never truncate or round the portfolio to downgrade.
+This option confers no PAPER authorization.

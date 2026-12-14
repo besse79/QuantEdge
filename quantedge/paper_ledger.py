@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS qe_paper_trade (
  event_id uuid PRIMARY KEY,
  instrument_id uuid NOT NULL,
  side text NOT NULL CHECK(side IN ('BUY','SELL')),
- quantity bigint NOT NULL CHECK(quantity>0),
+ quantity numeric(25,6) NOT NULL CHECK(quantity>0),
  price numeric(24,8) NOT NULL CHECK(price>0),
  fee numeric(24,8) NOT NULL CHECK(fee>=0),
  executed_at timestamptz NOT NULL,
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS qe_paper_pending_order (
  cycle_fingerprint text NOT NULL,
  instrument_id uuid NOT NULL,
  side text NOT NULL CHECK(side IN ('BUY','SELL')),
- quantity bigint NOT NULL CHECK(quantity>0),
+ quantity numeric(25,6) NOT NULL CHECK(quantity>0),
  signal_session date NOT NULL,
  submitted_at timestamptz NOT NULL,
  execution_session date NOT NULL,
@@ -163,7 +163,7 @@ def snapshot(connection):
             """)
             recent_trades = [
                 {"event_id": str(event_id), "instrument_id": str(instrument),
-                 "side": side, "quantity": int(quantity),
+                 "side": side, "quantity": public_qty(quantity),
                  "executed_at": executed_at.isoformat(),
                  "quality_status": quality_status,
                  "simulation_warning": warning}
@@ -176,7 +176,7 @@ def snapshot(connection):
         for instrument, quantity in positions:
             has_staged = position_quality.get(str(instrument), False)
             enriched_positions.append({
-                "instrument_id": str(instrument), "quantity": int(quantity),
+                "instrument_id": str(instrument), "quantity": public_qty(quantity),
                 "quality_status": ("staged_unverified" if has_staged else
                                    ("valid" if has_quality_column else None)),
                 "simulation_warning": (
@@ -194,7 +194,7 @@ def snapshot(connection):
             """)
             pending_orders = [
                 {"order_id": str(order_id), "instrument_id": str(instrument),
-                 "side": side, "quantity": int(quantity),
+                 "side": side, "quantity": public_qty(quantity),
                  "execution_session": execution_session.isoformat(),
                  "quality_status": signal_quality,
                  "simulation_warning": warning}
@@ -227,7 +227,7 @@ def calculate_cash(cash, held, side, quantity, price, fee):
     cash,price,fee=(Decimal(str(v)) for v in (cash,price,fee))
     if not all(v.is_finite() for v in (cash,price,fee)) or cash<0 or price<=0 or fee<0:
         raise ValueError("invalid monetary values")
-    if type(quantity) is not int or quantity<=0 or type(held) is not int or held<0:
+    if not units(quantity) or quantity<=0 or not units(held) or held<0:
         raise ValueError("invalid quantity")
     if side=="BUY":
         result=cash-quantity*price-fee
@@ -237,7 +237,7 @@ def calculate_cash(cash, held, side, quantity, price, fee):
         raise ValueError("invalid side or insufficient holdings")
     if result<0:
         raise ValueError("insufficient cash")
-    return result
+    return result.quantize(Decimal("0.00000001"))
 
 
 def record_pending_order(connection, *, order_id, cycle_fingerprint, instrument_id,
@@ -251,7 +251,7 @@ def record_pending_order(connection, *, order_id, cycle_fingerprint, instrument_
     price = Decimal(str(signal_price_eur))
     if (not isinstance(cycle_fingerprint, str) or len(cycle_fingerprint) != 64
             or any(c not in "0123456789abcdef" for c in cycle_fingerprint)
-            or side not in ("BUY", "SELL") or type(quantity) is not int or quantity <= 0
+            or side not in ("BUY", "SELL") or not units(quantity) or quantity <= 0
             or type(signal_session) is not date or type(execution_session) is not date
             or not isinstance(submitted_at, datetime) or submitted_at.utcoffset() is None
             or execution_session <= signal_session or not isinstance(calendar, str) or not calendar
@@ -269,6 +269,7 @@ def record_pending_order(connection, *, order_id, cycle_fingerprint, instrument_
             cursor.execute("SELECT current_database()")
             if cursor.fetchone()[0] != "quantedge_paper":
                 raise ValueError("isolated PAPER database required")
+            require_fractional_schema(cursor, quantity)
             cursor.execute("SELECT pg_advisory_xact_lock(81722026)")
             cursor.execute("""
                 INSERT INTO qe_paper_pending_order(
@@ -348,7 +349,7 @@ def confirm_pending_order(connection, order_id, observation, *, fee=0):
             provenance["signal_quality_status"] = signal_quality
             result = record_simulated_trade(
                 connection, event_id=order_id, instrument_id=instrument_id,
-                side=side, quantity=int(quantity), price=observation["open_eur"],
+                side=side, quantity=quantity, price=observation["open_eur"],
                 reference_price=observation["open_eur"], slippage=0, slippage_bps=0,
                 fee=fee, executed_at=observation["execution_at"],
                 recorded_at=observation["recorded_at"], authorized=True,
@@ -441,7 +442,7 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
                 or not published <= available <= ingested
                 or not submitted < executed_at == execution <= ingested <= recorded_at):
             raise ValueError("invalid simulated execution/observation chronology")
-    if type(quantity) is not int or quantity<=0 or side not in ("BUY","SELL"):
+    if not units(quantity) or quantity<=0 or side not in ("BUY","SELL"):
         raise ValueError("invalid trade")
     if any(not v.is_finite() or v != v.quantize(Decimal("0.00000001"))
            for v in (price,fee,reference_price,slippage)):
@@ -451,6 +452,7 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
             cursor.execute("SELECT current_database()")
             if cursor.fetchone()[0] != "quantedge_paper":
                 raise ValueError("isolated PAPER database required")
+            require_fractional_schema(cursor, quantity)
             cursor.execute("SELECT cash FROM qe_paper_account WHERE id=1 FOR UPDATE")
             row=cursor.fetchone()
             if row is None:
@@ -470,7 +472,7 @@ def record_simulated_trade(connection, *, event_id, instrument_id, side, quantit
             if cursor.fetchone() is not None:
                 raise ValueError("PAPER trades must be applied in chronological order")
             cursor.execute("SELECT COALESCE(SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END),0) FROM qe_paper_trade WHERE instrument_id=%s",(instrument_id,))
-            held=int(cursor.fetchone()[0])
+            held=Decimal(cursor.fetchone()[0])
             balance=calculate_cash(row[0],held,side,quantity,price,fee)
             cursor.execute("""INSERT INTO qe_paper_trade
                 (event_id,instrument_id,side,quantity,price,fee,executed_at,
@@ -581,11 +583,11 @@ def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
                 FROM qe_paper_trade GROUP BY instrument_id
                 HAVING SUM(CASE WHEN side='BUY' THEN quantity ELSE -quantity END)<>0
             """)
-            held={str(i):int(q) for i,q in cursor.fetchall()}
+            held={str(i):Decimal(q) for i,q in cursor.fetchall()}
             if set(held) != set(price_map) or set(held) != set(provenance):
                 raise ValueError("incomplete portfolio mark")
             cash=Decimal(str(row[0]))
-            positions=[{"instrument_id":key,"quantity":held[key],
+            positions=[{"instrument_id":key,"quantity":public_qty(held[key]),
                         "price_eur":str(price_map[key]),
                         "value_eur":str(price_map[key]*held[key]),
                         "quality_status": ("staged_unverified"
@@ -596,6 +598,7 @@ def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
                             or provenance[key].get("simulation_warning", ""))}
                        for key in sorted(held)]
             equity=cash+sum((price_map[key]*held[key] for key in held),Decimal(0))
+            equity=equity.quantize(Decimal("0.00000001"))
             payload={"mark_date":mark_date.isoformat(),"as_of":as_of.isoformat(),
                      "cash":str(cash),"equity":str(equity),"positions":positions,
                      "quality_status":quality_status,"provenance":provenance,
@@ -618,3 +621,24 @@ def record_mark(connection, *, mark_date, as_of, prices_eur, provenance,
             return {"status":"recorded","cash":str(cash),"equity":str(equity),
                     "positions":positions,"quality_status":quality_status,
                     "simulation_warning":simulation_warning or None}
+
+def units(q):
+    return (type(q) in (int,Decimal) and Decimal(q).is_finite()
+            and abs(q)<10**19 and Decimal(q).as_tuple().exponent>=-6)
+
+def public_qty(q):
+    return int(q) if q==int(q) else str(q)
+
+
+def require_fractional_schema(cursor, quantity):
+    """Integer columns silently round Decimal on INSERT in PostgreSQL."""
+    if quantity == int(quantity):
+        return
+    cursor.execute("""
+        SELECT count(*) FROM pg_attribute
+        WHERE attrelid IN ('qe_paper_trade'::regclass, 'qe_paper_pending_order'::regclass)
+        AND attname='quantity' AND NOT attisdropped
+        AND format_type(atttypid, atttypmod)='numeric(25,6)'
+    """)
+    if cursor.fetchone()[0] != 2:
+        raise ValueError("fractional PAPER migration required")
