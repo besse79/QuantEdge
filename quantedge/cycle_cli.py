@@ -1,5 +1,6 @@
 """Run a PAPER cycle from a dated, independently approved membership manifest."""
 import argparse
+from .v2.receipt import read_manifest
 import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -97,9 +98,9 @@ def _latest_common_session(connection, expected_ids, mics, *, as_of):
     raise ValueError("no common complete, closed EUR/USD EOD session in MKD")
 
 
-def _run_observed_paper(manifest_path):
+def _run_observed_paper(manifest_path, expected=None, schedule=None):
     config = require_observed_paper_configuration()
-    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    manifest = read_manifest(manifest_path, expected)
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
     membership_day = date.fromisoformat(manifest["as_of"])
@@ -137,7 +138,7 @@ def _run_observed_paper(manifest_path):
         result = run_eod_paper_cycle(
             mkd, paper, report, paper_expected, as_of=now,
             allow_staged_simulation=config["allow_staged_simulation"],
-            fee=config["fee"], fractional=config["fractional"],
+            fee=config["fee"], fractional=config["fractional"], schedule=schedule,
             authorized=True, fx_provider=config["fx_provider"])
         print(json.dumps(result, default=str, sort_keys=True, allow_nan=False))
 
@@ -147,18 +148,27 @@ def main():
     parser.add_argument("--execution-day",type=date.fromisoformat)
     parser.add_argument("--execute-paper",action="store_true")
     parser.add_argument("--observed-paper",action="store_true")
+    parser.add_argument("--manifest-sha256")
+    parser.add_argument("--claim-sha256")
+    parser.add_argument("--scheduler-day", type=date.fromisoformat)
     args=parser.parse_args()
+    schedule = None
+    if args.claim_sha256 is not None or args.scheduler_day is not None:
+        if not (args.observed_paper and args.manifest_sha256 and args.scheduler_day
+                and args.claim_sha256 and len(args.claim_sha256) == 64):
+            raise SystemExit("incomplete observed scheduler claim")
+        schedule = dict(execution_day=args.scheduler_day.isoformat(), claim_sha256=args.claim_sha256)
     if args.observed_paper:
         if args.execute_paper or args.execution_day is not None:
             raise SystemExit("observed PAPER mode does not accept a retrospective execution date")
-        _run_observed_paper(args.manifest)
+        _run_observed_paper(args.manifest, args.manifest_sha256, schedule)
         return
     if args.execution_day is None:
         raise SystemExit("--execution-day is required outside observed PAPER mode")
     if not args.execute_paper:
         raise SystemExit("PAPER execution disabled")
     config = require_isolated_paper_configuration()
-    manifest=json.loads(Path(args.manifest).read_text())
+    manifest=read_manifest(args.manifest, args.manifest_sha256)
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
     day=date.fromisoformat(manifest["as_of"])
