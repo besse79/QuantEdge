@@ -286,3 +286,37 @@ and skips already migrated tables. New installations use the numeric schema.
 Revert code only if no fractional fills or intents exist. Otherwise keep numeric
 readers and fix forward. Never truncate or round the portfolio to downgrade.
 This option confers no PAPER authorization.
+
+### V2 research and blocked admission
+
+The application accepts no HTTP attestation or order. GET /v2/admission
+recomputes the diagnostic from a dated blocked review. Add ?historical=true
+to require point-in-time evidence. The response includes the original date,
+SHA-256, uncertainty for ranks 5/10/20, exclusions, sector, venue and currency
+coverage. It always reports execution_authorized=false. The server reads
+current.sha256 and <digest>.json in QE_V2_REVIEW_DIR (default admission-v2
+under the working directory). Publish the already reviewed, immutable JSON
+first, then atomically replace the digest file. A digest pins a revision.
+It cannot establish independent membership or completeness. The reader
+rejects missing evidence, unexpected positive permissions and inconsistent
+partitions with HTTP 503. It never advances an old review to a new date.
+
+For internal research, pass the trusted decision timestamp, venue schedule
+and identity to quantedge.v2.guards.qualify. It requires the latest 253
+closed sessions for 12-1 momentum. The 550-day historical audit remains
+separate. Use actions.prepare on the complete window before certifying
+adjustments. A verified empty manifest is required even for no events.
+A caller must authenticate issuers and documents outside this API.
+Use guards.rank with the entire dated universe, pending orders and holdings.
+Unbounded exclusions and ties across the fifth position block selection.
+guards.plan returns simulation intents only, with opt-in fractional sizing.
+Recheck opening chronology and budget under the ledger lock before simulation.
+
+registry.init(db) creates the qe_events schema explicitly in quantedge_paper.
+Back up and restore-test first. Use registry.register in a transaction for
+immutable economic revisions, then visible(db, at) for the as-known view.
+Candidates and ambiguous cases confer no rights. The registry experiment
+uses its own isolated book. It never posts to the PAPER account. Keep the
+book uninitialized for an evidence-only deployment. Roll back by restoring
+the previous application and retaining the additive schema. Preserve newer
+ledger rows and evidence. No automatic data deletion or cycle replay.
