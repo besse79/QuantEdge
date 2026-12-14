@@ -10,6 +10,7 @@ from uuid import UUID
 from .evidence import inspect, latest
 from .registry import encoded, number, require, stamp, visible
 from .replay import unique
+from .terms import transformation
 
 
 def read(folder, digest):
@@ -114,6 +115,8 @@ def history(db, folder, instrument):
         result.append(dict(
             **{k: event.get(k) for k in ("symbol", "revision", "kind", "currency",
                "announcement", "published_at", "available_at", "effective", "record", "payment")},
+            transformation=(transformation(row["verdict"])
+                            if check["resolution"] == "RATIO" else None),
             identity=status, evidence_at=row["verdict"]["evidence_at"],
             issuer_excerpt_count=row["verdict"].get("issuer_excerpt_count"), **check,
         ))
