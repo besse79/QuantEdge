@@ -320,3 +320,25 @@ uses its own isolated book. It never posts to the PAPER account. Keep the
 book uninitialized for an evidence-only deployment. Roll back by restoring
 the previous application and retaining the additive schema. Preserve newer
 ledger rows and evidence. No automatic data deletion or cycle replay.
+
+### Two-market economic replay
+
+`quantedge.economics.simulate(panels, start, end, policy, fractional, tariff)`
+compares the eleven entries in POLICIES using a single EUR 500 cash balance.
+Supply a Panel for each of EUR and USD, with disjoint immutable identities,
+venue calendars, scores from completed sessions, EUR quotes translated at
+observable exchange rates and ex-date dividends in EUR. The caller must
+qualify membership, action adjustments, calendars and publication cutoffs.
+Incomplete score sets stop the run. Benchmarks come from Panel.reference.
+This is exploratory research. No policy is assigned to the scheduler.
+
+Opening checks process EUR then USD, mark the other group at its last known
+price, reserve exit fees and never reuse unconfirmed proceeds. Weekly and
+monthly portfolio changes use the first common decision of the period.
+Risk reductions and exits on nonpositive momentum remain active. At stress
+the per-order fee is EUR 0.50, slippage 10 bp and USD conversion 5 bp.
+Pass proportional_bps separately for variable commissions. Returns include
+receivable dividends without reinvestment. Gross adds costs back to the same
+fills. Win rate and profit factor use realized sale legs excluding dividends.
+Holding time covers closed positions in calendar days. Turnover divides gross
+notional by initial EUR 500. Sharpe and Sortino use 252 sessions and zero hurdle.
