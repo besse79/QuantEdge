@@ -467,3 +467,34 @@ coverage, dates and authority. Hash verification cannot authenticate a reviewer
 or establish that an arbitrary PDF is official. Never place test fixtures in the
 production registry. Each member needs a stable mkd_candidate UUID across the
 dated and current provider mappings. Missing evidence blocks PAPER.
+
+### Rolling cost evaluation (research only)
+
+GET /v2/economics/walk-forward accepts panel prior, new24, expanded or new48
+and fractional true or false. It reads a server-installed, digest-pinned
+archive and validates every decision against four earlier, consecutive
+quarters. Prior and new24 are disjoint. The long sample reuses the new24
+names, so their results are dependent. Input universes are survivors.
+Continuous evaluation keeps cash, positions, outstanding orders, holding
+periods and costs through every policy change. Only calibration quarters
+start independently at EUR 500.
+
+The seven prespecified comparisons combine daily, weekly and monthly clocks
+with risk reductions at every venue open. New hurdle policies use an 18%
+target and two percentage points of tolerance, a EUR 25 floor for discretionary
+orders, rank improvements of two or four places and a hurdle of one or
+1.5 times two-sided estimated friction. The benefit proxy extrapolates the
+relative 12–1 trend over 21 sessions on matched notional. It is not a
+calibrated return forecast. Safety exits bypass retention and order floors.
+Exclusions are dated sets on common decision days and must be supplied on
+every affected decision. Do not infer exclusion history from today's list.
+
+The trailing criterion adds median and worst quarterly excess over equal
+SPY / EXSA, subtracts maximum quarterly drawdown, then prefers less turnover
+and uses the label for deterministic ties. The same schedule runs with zero
+or ten extra commission basis points, then 25 basis points and twice the
+fixed fee, FX and slippage assumptions. Reconciliation checks nominal
+turnover, every fee component, open and closed P&L, and gross versus net
+for identical fills. Drift between venue opens remains measurable. These
+are retrospective out-of-fold diagnostics only. No blind future observations
+or certified historical memberships are assumed. No authorization is issued.

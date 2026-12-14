@@ -58,6 +58,7 @@ def tariff(currency, level):
     if currency not in ("EUR", "USD"):
         raise ValueError("currency")
     fixed, slip, fx = {
+        "adverse": ("1", ".002", ".001"),
         "zero": ("0", "0", "0"),
         "low": (".1", ".0005", ".0002"),
         "stress": (".5", ".001", ".0005"),
@@ -74,6 +75,8 @@ class Policy:
     band: D = ZERO
     clock: str = "daily"
     retain: str = "none"
+    rank_gain: int = 0
+    hurdle: D = ONE
 
     def __post_init__(self):
         if not (
@@ -81,12 +84,16 @@ class Policy:
             and ZERO <= self.band < self.target
             and self.target + self.band <= CAP
             and min(self.minimum, self.resize) >= ZERO
+            and type(self.rank_gain) is int and self.rank_gain >= 0
+            and self.hurdle.is_finite() and self.hurdle >= ONE
+            and (self.retain == "hurdle" or (self.rank_gain == 0 and self.hurdle == ONE))
         ):
             raise ValueError("unsafe limits")
         if self.clock not in ("daily", "weekly", "monthly") or self.retain not in (
             "none",
             "rank",
             "cost",
+            "hurdle",
         ):
             raise ValueError("policy")
 
@@ -159,15 +166,45 @@ def select(rank, scores, marks, fee, rule):
     return sorted(selected, key=lambda k: (-scores[k], k))
 
 
-def decision(cash, held, prices, rank, scores, policy, fee, fraction, due):
+def replacement(rank, scores, marks, prices, policy, fee, fraction, budget):
+    """Use a trend proxy, not a forecast. Cost both legs at the higher tariff."""
+    top = rank[:5]
+    incumbents = [k for k in rank[5:] if k in marks]
+    challengers = [k for k in reversed(top) if k not in marks]
+    picks = set(top)
+    for old, new in zip(incumbents, challengers):
+        qty = floorq((budget - fee.fixed) / (prices[new] * (1 + fee.rate)), fraction)
+        buy = qty * prices[new]
+        sell = marks[old]
+        # Compare on matched notional only. No credit for expected sale proceeds.
+        gain = min(buy, sell) * D(str(math.expm1(
+            (math.log1p(scores[new]) - math.log1p(scores[old])) * 21 / 231)))
+        friction = 2 * fee.fixed + fee.rate * (buy + sell)
+        if (rank.index(old) - rank.index(new) < policy.rank_gain
+                or min(buy, sell) < policy.minimum or not qty
+                or gain <= policy.hurdle * friction):
+            picks.remove(new)
+            picks.add(old)
+    return [k for k in rank if k in picks]
+
+
+def decision(cash, held, prices, rank, scores, policy, fee, fraction, due, *, forbidden=()):
+    """Safety exclusions override clocks, retention, order floors and bands."""
+    forbidden = set(forbidden)
+    rank = [k for k in rank if k not in forbidden and scores[k] > 0]
+    if len(set(rank)) != len(rank):
+        raise ValueError("duplicate rank")
     marks = {k: q * prices[k] for k, q in held.items()}
-    if not due:
-        # Keep positive incumbents between scheduled rebalances. Exits and exposure checks remain daily.
-        picks = [k for k in held if scores[k] > 0]
-    else:
-        picks = select(rank, scores, marks, fee, policy.retain)
     equity = cash + sum(marks.values(), ZERO)
     budget = equity * policy.target
+    valid = {k: v for k, v in marks.items() if k not in forbidden}
+    if not due:
+        # Keep positive incumbents between scheduled rebalances. Exits and exposure checks remain daily.
+        picks = [k for k in valid if scores[k] > 0]
+    elif policy.retain == "hurdle":
+        picks = replacement(rank, scores, valid, prices, policy, fee, fraction, budget)
+    else:
+        picks = select(rank, scores, valid, fee, policy.retain)
     targets = {}
     for k in picks:
         q = held.get(k, ZERO)
@@ -282,6 +319,8 @@ def simulate(
     level: str,
     *,
     proportional_bps: int = 0,
+    schedule=None,
+    exclusions=None,
 ):
     """Use externally audited sessions, decimal EUR marks and dated 12-1 scores.
     Dividends accrue separately and never fund purchases. Exposure is checked
@@ -360,6 +399,13 @@ def simulate(
     before = set()
     count = Counter()
     allowance = ZERO
+    initial_label = p.label
+    common = set(ctx["EUR"].days) & set(ctx["USD"].days) & set(sessions)
+    if schedule and (set(schedule) - common or not all(isinstance(v, Policy) for v in schedule.values())):
+        raise ValueError("invalid rule schedule")
+    if exclusions and (set(exclusions) - common or any(
+            set(v) - set(ctx["EUR"].a) - set(ctx["USD"].a) for v in exclusions.values())):
+        raise ValueError("invalid exclusion calendar")
     for day in sessions:
         today = [c for c in currencies if day in ctx[c].idx]
         for c in today:
@@ -467,9 +513,13 @@ def simulate(
             continue
         if pending:
             raise ValueError("simulation invariant failed")
+        # At a boundary, outstanding orders used the previous rule at this open.
+        if schedule and day in schedule:
+            p = schedule[day]
+        forbidden = set((exclusions or {}).get(day, ()))
         scores = {k: v for x in ctx.values() for k, v in x.scores[x.idx[day]].items()}
         ranked = sorted(
-            (k for k in scores if scores[k] > 0), key=lambda k: (-scores[k], k)
+            (k for k in scores if scores[k] > 0 and k not in forbidden), key=lambda k: (-scores[k], k)
         )
         top = set(ranked[:5])
         if before:
@@ -501,6 +551,7 @@ def simulate(
             costs["USD"],
             frac,
             active(day, prev, p.clock),
+            forbidden=forbidden,
         )
         prev = day
         selection.append(len(top & set(picks)) / max(1, len(top)))
@@ -546,7 +597,7 @@ def simulate(
         execution_authorized=False,
         start=lo,
         end=hi,
-        policy=p.label,
+        policy="walk_forward" if schedule else initial_label,
         fraction=frac,
         tariff=level,
         net=last / 500 - 1,
