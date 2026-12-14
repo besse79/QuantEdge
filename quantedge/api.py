@@ -423,3 +423,18 @@ def admission_review(historical: bool = False):
         return review(folder, historical=historical)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError, IndexError):
         raise HTTPException(503, detail="V2 evidence unavailable or inconsistent") from None
+
+
+@app.get("/v2/corporate-actions")
+def corporate_action_review():
+    """Latest archived review. No event documents or provider URLs in HTTP output."""
+    import psycopg
+    from .v2.evidence import latest
+
+    try:
+        with psycopg.connect(os.environ["QE_PAPER_DSN"], connect_timeout=5,
+                             options="-c statement_timeout=5000") as db:
+            db.read_only = True
+            return latest(db)
+    except (psycopg.Error, KeyError, ValueError, TypeError):
+        raise HTTPException(503, detail="Action review unavailable") from None

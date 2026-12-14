@@ -22,3 +22,13 @@ CREATE OR REPLACE TRIGGER protect BEFORE UPDATE OR DELETE OR TRUNCATE ON qe_even
  FOR EACH STATEMENT EXECUTE FUNCTION qe_events.immutable();
 CREATE OR REPLACE TRIGGER protect BEFORE UPDATE OR DELETE OR TRUNCATE ON qe_events.payments
  FOR EACH STATEMENT EXECUTE FUNCTION qe_events.immutable();
+
+CREATE TABLE IF NOT EXISTS qe_events.diagnostics(
+ digest text PRIMARY KEY CHECK(digest ~ '^[0-9a-f]{64}$'),
+ as_of timestamptz NOT NULL UNIQUE,
+ summary jsonb NOT NULL,
+ CHECK (summary @> '{"execution_authorized": false, "cash_credit_permitted": false, "adjustment_permitted": false, "point_in_time": false}'::jsonb),
+ CHECK (summary ?& ARRAY['review_sha256','as_of','revision_sha256','total','counts','flags']),
+ CHECK (summary->>'review_sha256'=digest AND (summary->>'as_of')::timestamptz=as_of));
+CREATE OR REPLACE TRIGGER protect BEFORE UPDATE OR DELETE OR TRUNCATE ON qe_events.diagnostics
+ FOR EACH STATEMENT EXECUTE FUNCTION qe_events.immutable();
