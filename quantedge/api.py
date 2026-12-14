@@ -491,3 +491,17 @@ def instrument_actions(instrument_id: str):
             return history(db, folder, instrument_id)
     except (OSError, psycopg.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise HTTPException(503, detail="Inconsistent event history") from None
+
+
+@app.get("/v2/economics")
+def economics_review(policy: str = "daily", fractional: bool = True):
+    """Fixed research panels. Each period starts independently with EUR 500."""
+    from .v2.robustness import report, RULES
+
+    if policy not in RULES:
+        raise HTTPException(422, detail="Unknown policy")
+    folder = Path(os.environ.get("QE_ECONOMICS_DIR", "economics-v2"))
+    try:
+        return report(folder, policy, fractional)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, IndexError):
+        raise HTTPException(503, detail="Economic evidence unavailable or inconsistent") from None
