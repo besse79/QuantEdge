@@ -254,11 +254,6 @@ def replay(panel, series, sessions, request):
     if len(sessions) < 252:
         metrics["annualized_return"] = None
     trades = result["trades"]
-    metrics["fees_eur"] = sum(t.fee_eur for t in trades)
-    metrics["slippage_eur"] = sum(t.slippage_eur for t in trades)
-    metrics["turnover"] = (
-        sum(float(t.quantity) * t.reference_price_eur for t in trades) / 500
-    )
     return dict(
         status="EXPLORATORY",
         mode="research_only",

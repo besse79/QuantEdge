@@ -86,7 +86,7 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
     if (not cash0.is_finite() or cash0 <= 0 or not fee.is_finite() or fee < 0
             or not weight.is_finite() or not 0 < weight <= 1
             or type(max_positions) is not int or max_positions < 1
-            or type(slippage_bps) is not int or not 0 <= slippage_bps <= 10000
+            or type(slippage_bps) is not int or not 0 <= slippage_bps < 10000
             or max_positions * weight > 1):
         raise ValueError("invalid portfolio risk or cost parameters")
     if not isinstance(bars_by_instrument, dict) or not bars_by_instrument:
@@ -137,6 +137,9 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
     if len(calendars) != 1 or not dates:
         raise ValueError("one common exchange calendar required")
     indexed = {iid: {row.day: row for row in rows} for iid, rows in checked.items()}
+    if any(len({(series[day].open_at, series[day].close_at)
+                for series in indexed.values()}) != 1 for day in dates):
+        raise ValueError("inconsistent exchange session times")
     signal_rows = tuple(signals)
     if any(not isinstance(s, SignalSnapshot) for s in signal_rows):
         raise ValueError("SignalSnapshot inputs required")
@@ -165,6 +168,8 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
         raise ValueError("fractional must be boolean")
     cash, holdings, entry_cost = cash0, {}, {}
     realized = []
+    opened, holding_days = {}, []
+    blocked = {"capacity": 0, "funding": 0, "opening_cap": 0, "size": 0}
     trades, snapshots = [], []
     active_targets = ()
     latest_signal_day = None
@@ -179,7 +184,13 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                 # Sizing is fixed from the previous close, before next-open prices
                 # or proceeds are known.
                 signal_equity=Decimal(str(snapshots[-1].equity_eur))
-                # Sell first at this session's open; no proceeds from a future close.
+                # No opening sale can release funds or a slot for the same basket.
+                funds = cash
+                slots = max_positions - len(holdings)
+                opening_equity = cash + sum(
+                    qty * eur(indexed[iid][day].open, indexed[iid][day])
+                    for iid, qty in holdings.items()
+                )
                 for iid in sorted(set(holdings)-set(active_targets)):
                     row=indexed[iid][day]
                     reference=eur(row.open,row)
@@ -187,6 +198,11 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                     qty=holdings.pop(iid)
                     if cash + fill*qty < fee:
                         raise ValueError("unfunded sale")
+                    if fill <= 0:
+                        raise ValueError("invalid sale fill")
+                    opening_equity -= (reference-fill)*qty + fee
+                    funds = max(Decimal(0), funds - max(Decimal(0), fee-fill*qty))
+                    holding_days.append((day-opened.pop(iid)).days)
                     cash += fill*qty-fee
                     realized.append(fill*qty-fee-entry_cost.pop(iid)*qty)
                     trades.append(PortfolioTrade(day,row.open_at,iid,"SELL",qty,float(reference),float(fill),float(fee),float((reference-fill)*qty),previous))
@@ -194,18 +210,37 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
                     if iid in holdings:
                         continue
                     signal_close=eur(indexed[iid][previous].close,indexed[iid][previous])
-                    quantity=int(((signal_equity*weight-fee)/signal_close).to_integral_value(rounding=ROUND_FLOOR))
+                    slip_factor = Decimal(1) + Decimal(slippage_bps)/10000
+                    expected = (signal_close*slip_factor).quantize(
+                        Decimal("0.00000001"), rounding=ROUND_HALF_EVEN)
+                    if expected <= 0:
+                        raise ValueError("invalid signal price")
+                    units = (signal_equity*weight-fee)/expected
+                    quantity = (units.quantize(Decimal("0.000001"), rounding=ROUND_FLOOR)
+                                if fractional else int(units.to_integral_value(rounding=ROUND_FLOOR)))
                     row=indexed[iid][day]
                     reference=eur(row.open,row)
                     fill=(reference*(Decimal(1)+Decimal(slippage_bps)/10000)).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
-                    if fractional:
-                        reference_with_slip=(signal_close*(Decimal(1)+Decimal(slippage_bps)/10000)).quantize(Decimal("0.00000001"),rounding=ROUND_HALF_EVEN)
-                        quantity=((signal_equity*weight-fee)/reference_with_slip).quantize(Decimal("0.000001"),rounding=ROUND_FLOOR)
-                    if quantity*fill+fee > signal_equity*weight:
+                    if fill <= 0:
+                        raise ValueError("invalid purchase fill")
+                    cost = quantity*fill + fee
+                    if quantity <= 0:
+                        blocked["size"] += 1
                         continue
-                    if quantity <= 0 or quantity*fill+fee > cash:
+                    if slots <= 0:
+                        blocked["capacity"] += 1
                         continue
-                    cash -= quantity*fill+fee
+                    if cost > min(signal_equity, opening_equity)*weight:
+                        blocked["opening_cap"] += 1
+                        continue
+                    if cost > min(funds, cash):
+                        blocked["funding"] += 1
+                        continue
+                    cash -= cost
+                    funds -= cost
+                    slots -= 1
+                    opening_equity -= (fill-reference)*quantity + fee
+                    opened[iid] = day
                     holdings[iid]=quantity
                     entry_cost[iid]=fill+fee/quantity
                     trades.append(PortfolioTrade(day,row.open_at,iid,"BUY",quantity,float(reference),float(fill),float(fee),float((fill-reference)*quantity),previous))
@@ -234,6 +269,17 @@ def run_portfolio_backtest(bars_by_instrument, signals, *, as_of,
              "average_exposure_eur":mean(s.exposure_eur for s in snapshots),
              "quality_statuses":sorted({q for s in snapshots for q in s.quality_statuses}),
              "paper_eligible":False,"live_execution_authorized":False}
+    traded = sum(float(t.quantity)*t.reference_price_eur for t in trades)
+    fees = sum(t.fee_eur for t in trades)
+    friction = sum(t.slippage_eur for t in trades)
+    metrics.update(
+        blocked_entries=blocked, fees_eur=fees, slippage_eur=friction,
+        gross_return_same_fills=metrics["total_return"]+(fees+friction)/float(cash0),
+        turnover=traded/float(cash0), average_order_eur=traded/len(trades) if trades else None,
+        average_exposure=mean(s.exposure_eur/s.equity_eur for s in snapshots),
+        average_holding_days=mean(holding_days) if holding_days else None,
+        closed_positions=len(holding_days),
+    )
     if benchmark_eur is not None:
         if not isinstance(benchmark_eur,dict) or set(benchmark_eur)!=set(dates):
             raise ValueError("benchmark must cover the exact shared session set")
