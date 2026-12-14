@@ -445,3 +445,14 @@ def corporate_action_review():
             return latest(db)
     except (psycopg.Error, KeyError, ValueError, TypeError):
         raise HTTPException(503, detail="Action review unavailable") from None
+
+
+@app.get("/v2/benchmark")
+def benchmark_review():
+    """Revalidate the pinned multi-source benchmark, without writing any quote."""
+    from .v2.benchmark import review
+
+    try:
+        return review(Path(os.environ.get("QE_V2_BENCHMARK_DIR", "benchmark-v2")))
+    except (OSError, ValueError, KeyError, TypeError, ArithmeticError, IndexError, AttributeError):
+        raise HTTPException(503, detail="Benchmark evidence unavailable or inconsistent") from None
