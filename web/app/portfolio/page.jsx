@@ -5,6 +5,7 @@ export default function PortfolioBacktest(){
  const [result,setResult]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false);
  async function submit(event){event.preventDefault();setBusy(true);setError("");setResult(null);
   const form=new FormData(event.currentTarget),body=Object.fromEntries(form);
+  body.fractional=form.has("fractional");
   for(const key of ["initial_cash","max_positions","max_position_weight","fee_per_order","slippage_bps"])body[key]=Number(body[key]);
   try{const response=await fetch("/api/portfolio-backtest",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const data=await response.json();if(!response.ok)throw Error(data.detail||"Requête refusée");setResult(data)}catch(e){setError(e.message)}finally{setBusy(false)}
  }
@@ -16,18 +17,26 @@ export default function PortfolioBacktest(){
    <label>Marché<select name="mic" defaultValue="XPAR" style={{display:"block",width:"100%",padding:10,marginTop:6}}>{["XPAR","XNYS","XNAS","XAMS","XBRU","XLIS"].map(x=><option key={x}>{x}</option>)}</select></label>
    <label>Début<input name="start" type="date" required style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
    <label>Fin<input name="end" type="date" required style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
-   <label>Capital initial (€)<input name="initial_cash" type="number" min="1" max="1000000" step="0.01" defaultValue="500" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
-   <label>Positions max.<input name="max_positions" type="number" min="1" max="50" defaultValue="5" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
-   <label>Poids max. par titre<input name="max_position_weight" type="number" min="0.01" max="1" step="0.01" defaultValue="0.20" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
+   <label>Capital initial (€)<input name="initial_cash" type="number" readOnly step="0.01" defaultValue="500" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
+   <label>Positions max.<input name="max_positions" type="number" min="1" max="5" defaultValue="5" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
+   <label>Poids max. par titre<input name="max_position_weight" type="number" min="0.01" max="0.20" step="0.01" defaultValue="0.20" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
    <label>Frais par ordre (€)<input name="fee_per_order" type="number" min="0" max="1000" step="0.01" defaultValue="0" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
    <label>Slippage (points de base)<input name="slippage_bps" type="number" min="0" max="10000" step="1" defaultValue="0" style={{display:"block",width:"100%",padding:9,marginTop:6}}/></label>
+   <label><input type="checkbox" name="fractional"/> Quantités fractionnées</label>
    <button disabled={busy} style={{padding:12,border:0,borderRadius:8,background:busy?"#94a3b8":"#1d4ed8",color:"white",fontWeight:700}}>{busy?"Vérification…":"Lancer le backtest"}</button>
   </form>
   {error&&<div role="alert" style={{...box,marginTop:14,color:"#991b1b"}}>{error}</div>}
-  {result&&<section style={{...box,marginTop:16,borderColor:"#fed7aa",background:"#fff7ed"}}>
-   <b style={{color:"#9a3412"}}>NO GO · données requises indisponibles</b>
-   <p>{result.detail}</p><p style={{fontSize:13}}>Séances demandées : {result.sessions_requested}. Snapshots : {result.signals_generated?"générés":"non générés"}. Transactions : {result.trades===null?"non calculées":result.trades}.</p>
-   <p style={{fontSize:13,marginBottom:0}}>Aucune performance simulée n’est affichée sans série point-in-time exploitable. Aucun signal, ordre ou résultat n’est fabriqué.</p>
-  </section>}
+  {result?.status==="EXPLORATORY" && result.metrics && Array.isArray(result.trades)
+   ? <section style={{...box,marginTop:16}}>
+      <h2>Simulation exploratoire</h2>
+      <p>{result.sessions_requested} séances · {result.trades.length} exécutions simulées · PAPER désactivé</p>
+      <p>Rendement net {(100*result.metrics.total_return).toFixed(2)} % · Drawdown maximal {(100*result.metrics.max_drawdown).toFixed(2)} %</p>
+      <p>Frais {result.metrics.fees_eur.toFixed(2)} € · Glissement {result.metrics.slippage_eur.toFixed(2)} € · Rotation {result.metrics.turnover.toFixed(2)} ×</p>
+      <p style={{overflowWrap:"anywhere"}}>Archive SHA-256 {result.archive_sha256}</p>
+     </section>
+   : result && <section style={{...box,marginTop:16,borderColor:"#fed7aa",background:"#fff7ed"}}>
+      <b style={{color:"#9a3412"}}>NO GO · données requises indisponibles</b>
+      <p>{result.detail}</p><p>{result.sessions_requested} séances demandées. Transactions et performance indisponibles.</p>
+     </section>}
  </main>
 }

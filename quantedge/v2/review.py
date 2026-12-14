@@ -12,7 +12,7 @@ from uuid import UUID
 from .admission import clock, evaluate
 
 
-def review(folder: Path, *, historical=False):
+def review(folder: Path, *, historical=False, details=False):
     """Use only the server-side report selected at deployment. No client proof inputs."""
     digest = (folder / "current.sha256").read_text("ascii").strip()
     if not re.fullmatch("[a-f0-9]{64}", digest):
@@ -22,6 +22,38 @@ def review(folder: Path, *, historical=False):
     if len(raw) >= 8 * 1024 * 1024 or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("archive")
     source = json.loads(raw)
+    # The optional scheduled observation is independent of the pinned fallback.
+    # An existing but inconsistent observation must never be silently skipped.
+    origin = "archive"
+    try:
+        stream = (folder / "scheduled.json").open("rb")
+    except FileNotFoundError:
+        pass
+    else:
+        with stream:
+            observed = stream.read(8 * 1024 * 1024)
+        if len(observed) >= 8 * 1024 * 1024:
+            raise ValueError("scheduled size")
+        gate = json.loads(observed)
+        candidate = gate["v2"]
+        markets = gate["markets"]
+        counts = Counter(row["mic"] + " " + row["currency"] for row in candidate["rows"])
+        if (
+            gate["authorized"] is not False
+            or gate["manifest_verified"] is not False
+            or gate["reference"] != candidate["as_of"]
+            or gate["reference_sha256"] != candidate["source"]
+            or gate["checked_at"] != candidate["gate_checked_at"]
+            or gate["checked_at"] != candidate["checked_at"]
+            or clock(gate["checked_at"]) <= clock(source["checked_at"])
+            or candidate["as_of"] < source["as_of"]
+            or gate["identified"] != len(candidate["rows"]) + len(gate["excluded"])
+            or counts != {k: v["expected"] for k, v in markets.items()}
+        ):
+            raise ValueError("scheduled partition")
+        source = candidate
+        digest = hashlib.sha256(observed).hexdigest()
+        origin = "scheduled"
     at = clock(source["checked_at"])
     if not (
         date.fromisoformat(source["as_of"]) <= at.date()
@@ -63,8 +95,9 @@ def review(folder: Path, *, historical=False):
         or source["individual"] != 0
     ):
         raise ValueError("partition")
-    return dict(
+    output = dict(
         version=2,
+        origin=origin,
         mode="historical" if historical else "prospective",
         dated_snapshot=True,
         as_of=source["as_of"],
@@ -81,3 +114,12 @@ def review(folder: Path, *, historical=False):
         exclusions=Counter(reason for row in result["rows"] for reason in row["data"]),
         execution_authorized=False,
     )
+    if details:
+        output["instruments"] = [
+            {key: row.get(key) for key in (
+                "id", "symbol", "mic", "currency", "sector", "data", "strategy",
+                "signal", "status", "event_candidates", "mkd550",
+            )}
+            for row in result["rows"]
+        ]
+    return output

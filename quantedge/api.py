@@ -421,13 +421,13 @@ def paper_valuation(provider: str = "yahoo", fx_provider: str = "ecb"):
 
 
 @app.get("/v2/admission")
-def admission_review(historical: bool = False):
+def admission_review(historical: bool = False, details: bool = False):
     """Dated, read-only view. No request parameter can nominate a file or attest data."""
     from .v2.review import review
 
     folder = Path(os.environ.get("QE_V2_REVIEW_DIR", "admission-v2"))
     try:
-        return review(folder, historical=historical)
+        return review(folder, historical=historical, details=details)
     except (OSError, ValueError, KeyError, TypeError, ArithmeticError, IndexError):
         raise HTTPException(503, detail="V2 evidence unavailable or inconsistent") from None
 
