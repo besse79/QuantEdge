@@ -75,3 +75,8 @@ class ReadOnly(unittest.TestCase):
             with patch.dict(self.report, {key: value}):
                 self.publish()
                 self.assertEqual(self.client.get(self.path).status_code, 503)
+
+    def test_action_review_is_read_only(self):
+        with patch.dict(os.environ, clear=True):
+            self.assertEqual(self.client.get("/v2/corporate-actions").status_code, 503)
+        self.assertEqual(self.client.post("/v2/corporate-actions").status_code, 405)

@@ -342,3 +342,12 @@ receivable dividends without reinvestment. Gross adds costs back to the same
 fills. Win rate and profit factor use realized sale legs excluding dividends.
 Holding time covers closed positions in calendar days. Turnover divides gross
 notional by initial EUR 500. Sharpe and Sortino use 252 sessions and zero hurdle.
+
+GET /v2/corporate-actions reads the latest dated non-authorizing receipt
+from PostgreSQL. Reapply registry.init after backup to add the immutable
+diagnostics table. evidence.bind requires the full archive bytes, expected
+SHA-256 and evidence cutoff. The receipt is bound to the exact visible
+revisions. Identical replay returns the same receipt. Partial archives,
+future observations, issuer or amount mismatches and double-credit claims
+fail closed. The adjusted-close residual is a price-relative feed diagnostic.
+Rounded amounts are never accepted as nominal payment instructions.

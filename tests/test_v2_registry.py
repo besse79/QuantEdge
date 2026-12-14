@@ -369,3 +369,95 @@ class EventTests(unittest.TestCase):
         self.assertRaises(ValueError, self.book, event("isin", target="A"))
         self.assertRaises(ValueError, self.book, event("venue", target_currency="EUR"))
         self.assertRaises(ValueError, self.book, event("merger", target_checked=False))
+
+    def test_receipt_is_atomic_and_immutable(self):
+        from quantedge.v2.evidence import bind, latest
+
+        e, row = example_review()
+        r.register(self.db, e, evidence=DOC)
+
+        def record(rows):
+            body = r.encoded(rows).encode()
+            return bind(self.db, body, sha256(body).hexdigest(), AT)
+
+        self.assertRaises(ValueError, record, [row, row])
+        self.assertRaises(ValueError, latest, self.db)
+        self.assertRaises(ValueError, bind, self.db, b"[]", "0" * 64, AT)
+        result = record([row])
+        self.assertEqual(result, record([row]))
+        self.assertEqual(result, latest(self.db))
+        self.assertFalse(result["cash_credit_permitted"])
+        self.assertEqual(
+            self.db.execute("SELECT COUNT(*) FROM qe_events.payments").fetchone()[0], 0
+        )
+        self.assertRaises(
+            psycopg.Error, self.db.execute, "TRUNCATE qe_events.diagnostics"
+        )
+
+
+def example_review():
+    terms = [AT[:10], "0.250", AT[:10], PAY[:10]]
+    e = event(status="CANDIDATE", resolution="EXACT", source_terms=terms, symbol="AAA")
+    verdict = dict(
+        evidence_at=AT,
+        amount="0.25",
+        resolution="EXACT",
+        source_terms=terms,
+        cash_credit_permitted=False,
+        economic_value_qualified=False,
+    )
+    row = dict(
+        event_id=e["event_id"],
+        symbol="AAA",
+        provider_day=e["effective"],
+        digest=e["digest"],
+        verdict=verdict,
+        price=dict(
+            previous_day="2026-12-09",
+            close_before=100,
+            adj_before=99.75,
+            close_after=100,
+            adj_after=100,
+        ),
+        in_scope=True,
+        authorized=False,
+    )
+    return e, row
+
+
+class BasisTests(unittest.TestCase):
+    def test_forbidden(self):
+        from quantedge.v2.evidence import inspect
+
+        for changes in (
+            dict(authorized=True),
+            dict(digest="b" * 64),
+            dict(symbol="BBB"),
+        ):
+            e, row = example_review()
+            self.assertRaises(ValueError, inspect, e, dict(row, **changes), AT)
+        for changes in (
+            dict(evidence_at=PAY),
+            dict(cash_credit_permitted=True),
+            dict(amount="0.251"),
+        ):
+            e, row = example_review()
+            row["verdict"].update(changes)
+            self.assertRaises(ValueError, inspect, e, row, AT)
+        e, row = example_review()
+        row["price"]["adj_before"] = 100
+        self.assertRaises(ValueError, inspect, e, row, AT)
+
+    def test_rounding_and_identity(self):
+        from quantedge.v2.evidence import inspect
+
+        e, row = example_review()
+        for source, label in [
+            ("0.2501", "ROUNDED_FEED_ONLY"),
+            ("0.25001", "INDISTINGUISHABLE"),
+        ]:
+            e["source_terms"][1] = source
+            e["resolution"] = row["verdict"]["resolution"] = "THREE_DECIMAL_CANDIDATE"
+            self.assertIn(label, inspect(e, row, AT)["flags"])
+        e["resolution"] = row["verdict"]["resolution"] = "HISTORICAL_SYMBOL_CONFLICT"
+        self.assertIn("FOREIGN_IDENTITY", inspect(e, row, AT)["flags"])
