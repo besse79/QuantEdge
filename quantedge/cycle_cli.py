@@ -137,6 +137,7 @@ def _run_observed_paper(manifest_path):
         result = run_eod_paper_cycle(
             mkd, paper, report, paper_expected, as_of=now,
             allow_staged_simulation=config["allow_staged_simulation"],
+            fee=config["fee"], fractional=config["fractional"],
             authorized=True, fx_provider=config["fx_provider"])
         print(json.dumps(result, default=str, sort_keys=True, allow_nan=False))
 

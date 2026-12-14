@@ -37,7 +37,7 @@ class CycleCliBenchmarkWiringTests(unittest.TestCase):
                               return_value={"mkd_dsn": "mkd", "paper_dsn": "paper",
                                             "benchmark_policy_file": "private-policy",
                                             "allow_staged_simulation": True,
-                                            "fx_provider": "ecb"}), \
+                                            "fx_provider": "ecb", "fee": 0.5, "fractional": True}), \
                  patch.object(cycle_cli, "load_benchmark_policy", return_value={"policy": 1}) as load_policy, \
                  patch.object(cycle_cli.psycopg, "connect", side_effect=[mkd, paper]), \
                  patch.object(cycle_cli, "verify_membership", return_value={iid}), \
@@ -54,8 +54,10 @@ class CycleCliBenchmarkWiringTests(unittest.TestCase):
                  patch.object(cycle_cli, "merge_paper_simulation_reports",
                               return_value={"source": "MKD_PAPER_SIMULATION_HISTORY",
                                             "ranked": [], "rejected": []}), \
-                 patch.object(cycle_cli, "run_eod_paper_cycle", return_value={"status": "recorded"}):
+                 patch.object(cycle_cli, "run_eod_paper_cycle", return_value={"status": "recorded"}) as cycle:
                 cycle_cli._run_observed_paper(str(manifest_path))
+        self.assertIs(cycle.call_args.kwargs["fractional"], True)
+        self.assertEqual(cycle.call_args.kwargs["fee"], 0.5)
         load_policy.assert_called_once()
         resolve.assert_called_once_with(mkd, {"policy": 1}, market_mic="XPAR",
                                         currencies={"EUR"}, as_of=unittest.mock.ANY)

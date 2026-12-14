@@ -17,6 +17,7 @@ from uuid import UUID, uuid5, NAMESPACE_URL
 
 from .calendar import exchange_sessions
 from .fx import eur_rate
+from .v2.opening_risk import observe_batch
 from .observed_execution import load_open_confirmation
 from .paper_ledger import (confirm_pending_order, record_pending_order,
                            record_mark, require_observed_paper_schema, snapshot)
@@ -342,13 +343,13 @@ def _cancel_pending_order(paper, order_id, reason):
 
 def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                         allow_staged_simulation=False, authorized=False,
-                        fee=0, fx_provider="ecb"):
+                        fee=0, fx_provider="ecb", fractional=False):
     """Queue signal-time orders and confirm older ones only from later EOD data."""
     if authorized is not True:
         raise ValueError("PAPER execution disabled")
     if (not isinstance(as_of, datetime) or as_of.utcoffset() is None
             or as_of > datetime.now(timezone.utc)
-            or type(allow_staged_simulation) is not bool):
+            or type(allow_staged_simulation) is not bool or type(fractional) is not bool):
         raise ValueError("invalid PAPER cycle cutoff")
     rows = _validated_simulation_report(
         report, expected_ids, allow_staged_simulation=allow_staged_simulation)
@@ -371,6 +372,8 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
         "fx_provider": fx_provider,
         "allow_staged_simulation": allow_staged_simulation,
         "risk_model": "quantedge.reallocation.rebalance/defaults"}
+    if fractional:
+        execution_parameters["fractional"] = True
     fingerprint = hashlib.sha256(json.dumps(
         {"report": report, "expected_ids": sorted(str(i) for i in expected_ids),
          "execution_parameters": execution_parameters},
@@ -442,11 +445,9 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                                       "execution_session_closed_without_complete_observation")
                 continue
             observations.append((order, observation))
-        filled = []
-        for order, observation in observations:
-            result = confirm_pending_order(paper, order["order_id"], observation, fee=fee)
-            if result == "recorded":
-                filled.append(str(order["order_id"]))
+        filled = observe_batch(
+            paper, observations, fee, snapshot=snapshot,
+            confirm=confirm_pending_order, cancel=_cancel_pending_order)
 
         account = snapshot(paper)
         held_ids = {item["instrument_id"] for item in account["positions"]}
@@ -473,26 +474,22 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                 signal_provenance, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False).encode()).hexdigest()
             row["signal_provenance"] = signal_provenance
-        with paper.cursor() as cursor:
-            cursor.execute("""
-                SELECT instrument_id,
-                       CASE WHEN side='BUY' THEN quantity ELSE 0 END,
-                       CASE WHEN side='BUY' THEN signal_price_eur*quantity+%s ELSE 0 END
-                FROM qe_paper_pending_order WHERE status='pending'
-            """, (fee,))
-            pending = cursor.fetchall()
-        pending_ids = {str(item[0]) for item in pending}
-        reserved_cash = sum((Decimal(str(item[2])) for item in pending), Decimal(0))
-        planning_rows = [dict(row,
-            paper_simulation_candidate=(row["paper_simulation_candidate"]
-                                       and row["instrument_id"] not in pending_ids),
-            research_candidate=(row["research_candidate"]
-                                and row["instrument_id"] not in pending_ids))
-            for row in rows]
-        planned = rebalance(account, planning_rows, signal_prices,
-            session=signal_at.isoformat(), fee=fee, simulation_only=True,
-            reserved_cash=reserved_cash, use_sale_proceeds=False)
-        planned = [order for order in planned if order["instrument_id"] not in pending_ids]
+        # Never submit a second basket while an earlier opening is unresolved.
+        # Passing pending rows as unqualified used to abort the marking transaction.
+        planned = [] if account.get("pending_orders") else rebalance(
+            account, rows, signal_prices, session=signal_at.isoformat(),
+            fee=fee, simulation_only=True, use_sale_proceeds=False, fractional=fractional)
+        # Replacement purchases must await a free slot, even if a sale was proposed.
+        slots = max(0, 5-len(held_ids))
+        def reserve_slot(order):
+            nonlocal slots
+            if order["side"] == "SELL" or order["instrument_id"] in held_ids:
+                return True
+            if not slots:
+                return False
+            slots -= 1
+            return True
+        planned = [order for order in planned if reserve_slot(order)]
         for order in planned:
             instrument, side, quantity = order["instrument_id"], order["side"], order["quantity"]
             row = next(item for item in rows if item["instrument_id"] == instrument)

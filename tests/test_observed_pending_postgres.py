@@ -314,6 +314,34 @@ class PendingOrderPostgresTests(unittest.TestCase):
         self.assertEqual(mark_provenance["position_quality_status"], "staged_unverified")
         self.assertIn("staged_unverified", mark_provenance["position_simulation_warning"])
 
+    def test_gap_cancels_without_resizing(self):
+        from unittest.mock import patch
+        from decimal import Decimal
+        report, expected, _ = self.report_fixture()
+        cutoff = self.move_report_to_december_ninth(report)
+        self.assertEqual(self.insert(), "recorded")
+        observation=dict(open_eur=Decimal("51"),execution_at=self.order["submitted_at"]+timedelta(hours=14))
+        with patch("quantedge.pending_paper_cycle.load_open_confirmation",return_value=observation):
+            first = self.run_report(report,expected,cutoff)
+            self.assertFalse(first["filled"])
+            self.assertEqual(self.run_report(report,expected,cutoff)["status"],"duplicate")
+        with psycopg.connect(os.environ["QE_TEST_PAPER_DSN"]) as db:
+            self.assertEqual(db.execute("SELECT status,cancel_reason FROM qe_paper_pending_order").fetchall(),
+                             [("cancelled","opening_risk:EXPOSURE")])
+            self.assertEqual(db.execute("SELECT cash FROM qe_paper_account").fetchone()[0],500)
+            self.assertEqual(db.execute("SELECT count(*) FROM qe_paper_trade").fetchone()[0],0)
+
+    def test_unsettled_order_does_not_abort_valuation(self):
+        from unittest.mock import patch
+        report, expected, cutoff = self.report_fixture()
+        self.order.update(signal_session=date(2026,12,8),submitted_at=cutoff,execution_session=date(2026,12,9))
+        self.assertEqual(self.insert(), "recorded")
+        with patch("quantedge.pending_paper_cycle.load_open_confirmation",return_value=None):
+            first=self.run_report(report,expected,cutoff)
+        self.assertEqual(first["new_orders_pending"],0)
+        self.assertEqual(first["pending_total"],1)
+        self.assertEqual(first["mark"]["status"],"recorded")
+
     def test_eod_cycle_is_idempotent_in_postgresql(self):
         report, expected, as_of = self.report_fixture()
         first = self.run_report(report, expected, as_of)

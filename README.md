@@ -378,3 +378,17 @@ per position. Fees and slippage are explicit request parameters. Fractional
 quantity is optional. Excluded members leave at the next available shared
 opening. A successful response is exploratory, without PAPER eligibility.
 The existing portfolio reader returns NO_GO when either registry is missing.
+
+### Pending-open simulation
+
+The observed PAPER path accepts QE_PAPER_FRACTIONAL=1 to opt into six-decimal
+quantities and QE_PAPER_FEE_EUR for a non-negative fixed fee per execution
+(up to eight decimal places). Defaults remain whole units and zero fees.
+Use the numeric migration before fractions. Neither setting grants permission.
+No slippage is modeled on this route. Do not treat it as an approved cost model.
+
+Outstanding orders suspend new baskets while allowing marking. No sale proceeds
+are budgeted for replacements. At confirmation the immutable size is checked
+against available funds, the five-position limit and 20% including fees.
+Earlier observed fills and prior marks known by the open can collateralize
+holdings. Missing prices cannot free a slot. Cancellations retain their reason.

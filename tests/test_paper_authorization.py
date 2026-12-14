@@ -34,6 +34,16 @@ class PaperAuthorizationTests(unittest.TestCase):
         config = require_observed_paper_configuration(env)
         self.assertEqual(config["fx_provider"], "ecb")
         self.assertFalse(config["allow_staged_simulation"])
+        self.assertFalse(config["fractional"])
+        self.assertEqual(config["fee"], 0)
+        costs = require_observed_paper_configuration(
+            dict(env, QE_PAPER_FRACTIONAL="1", QE_PAPER_FEE_EUR="0.50"))
+        self.assertTrue(costs["fractional"])
+        self.assertEqual(costs["fee"], 0.5)
+        for override in ({"QE_PAPER_FRACTIONAL": "yes"}, *(
+                {"QE_PAPER_FEE_EUR": val} for val in ("NaN", "-1", "1e2", "0.000000001"))):
+            with self.assertRaises(ValueError):
+                require_observed_paper_configuration(dict(env, **override))
         with self.assertRaisesRegex(ValueError, "qualified ECB FX"):
             require_observed_paper_configuration(dict(env, QE_PAPER_FX_PROVIDER="yahoo"))
         with self.assertRaisesRegex(ValueError, "live execution enabled"):
