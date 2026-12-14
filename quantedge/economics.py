@@ -342,6 +342,14 @@ def simulate(
     dd = 0.0
     ret = []
     pnl = []
+    # Keep disposal-level statistics for compatibility. Separate complete
+    # position lifetimes, including partial fills, allocated costs and accruals.
+    net_flows = {}
+    round_trips = []
+    concentration = []
+    maximum_weight = ZERO
+    micro_cost = ZERO
+    micro_notional = ZERO
     weights = []
     sizes = []
     eur = []
@@ -360,7 +368,10 @@ def simulate(
             fee = costs[c]
             if day == lo:
                 continue
-            income += sum((q * x.div[t].get(k, ZERO) for k, q in held.items()), ZERO)
+            for k, q in held.items():
+                accrued = q * x.div[t].get(k, ZERO)
+                income += accrued
+                net_flows[k] += accrued
             targets = pending.pop(c, None)
             # If no common decision is pending, allow only mandatory risk reductions.
             if targets is None:
@@ -385,6 +396,18 @@ def simulate(
             for k, q in fills:
                 gross = marks[k] * abs(q)
                 charge = fee.fixed + gross * fee.rate
+                if gross < D(5):
+                    count["under_5"] += 1
+                    micro_cost += charge
+                    micro_notional += gross
+                if q > 0:
+                    count["additions" if k in old else "entries"] += 1
+                    net_flows[k] = net_flows.get(k, ZERO) - gross - charge
+                else:
+                    count["partial_sales" if k in held else "exits"] += 1
+                    net_flows[k] += gross - charge
+                    if k not in held:
+                        round_trips.append(net_flows.pop(k))
                 turn += gross
                 fixed += fee.fixed
                 slip += gross * fee.slip
@@ -423,6 +446,12 @@ def simulate(
             dd = max(dd, 1 - last / peak)
             weights.append(float(invested / nav))
             sizes.append(len(held))
+            weights_eur = [q * marks[k] for k, q in held.items()]
+            if weights_eur:
+                concentration.append(float(invested**2/sum(v**2 for v in weights_eur)))
+                maximum_weight = max(maximum_weight, max(weights_eur)/(cash + invested))
+            else:
+                concentration.append(0.0)
             eur.append(
                 float(
                     sum(
@@ -479,6 +508,13 @@ def simulate(
             c: {k: q for k, q in targets.items() if k in x.a} for c, x in ctx.items()
         }
         allowance = cash
+    realized_total = sum(round_trips, ZERO)
+    remaining = sum(net_flows.values(), ZERO) + invested
+    if (set(net_flows) != set(held) or len(round_trips) != len(durations)
+            or count["trades"] != sum(count[k] for k in ("entries","additions","partial_sales","exits"))
+            or abs(realized_total + remaining - (nav - 500)) > D("1e-14")):
+        raise ValueError("unreconciled position cash flows")
+    closed_loss = -sum((v for v in round_trips if v < 0), ZERO)
     loss = -sum(v for v in pnl if v < 0)
     downside = math.sqrt(mean(min(v, 0.0) ** 2 for v in ret))
     bench = {c: x.reference(x.idx[lo], x.idx[hi]) for c, x in ctx.items()}
@@ -491,6 +527,20 @@ def simulate(
         proportional_bps=proportional_bps,
         win_rate=sum(v > 0 for v in pnl) / len(pnl) if pnl else None,
         closed_positions=len(durations),
+        entries=count["entries"],
+        additions=count["additions"],
+        partial_sales=count["partial_sales"],
+        under_5=count["under_5"],
+        under_5_friction=float(micro_cost),
+        under_5_notional=float(micro_notional),
+        closed_net_eur=float(realized_total),
+        open_net_eur=float(remaining),
+        roundtrip_win_rate=(sum(v > 0 for v in round_trips)/len(round_trips)
+                            if round_trips else None),
+        roundtrip_profit_factor=(float(sum(v for v in round_trips if v > 0)/closed_loss)
+                                 if closed_loss else None),
+        effective_positions=mean(concentration),
+        largest_close_weight=float(maximum_weight),
         holding_days=mean(durations) if durations else None,
         avg_order=float(turn / count["trades"]) if count["trades"] else None,
         execution_authorized=False,

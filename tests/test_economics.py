@@ -121,5 +121,15 @@ class Sequential(unittest.TestCase):
         self.assertAlmostEqual(out["gross_same_fills"], 0)
         self.assertEqual(out["holding_days"], 1)
         self.assertEqual(out["win_rate"], 0)
+        self.assertEqual(out["closed_positions"], 1)
+        self.assertEqual(out["entries"], 1)
+        self.assertEqual(out["open_net_eur"], 0)
+        self.assertAlmostEqual(out["closed_net_eur"], out["net"]*500)
+        self.assertEqual(out["roundtrip_win_rate"], 0)
+        ctx["USD"].div[254] = {"USD": D("1")}
+        with_div = run()
+        self.assertEqual(with_div["roundtrip_win_rate"], 1)
+        self.assertAlmostEqual(with_div["closed_net_eur"], with_div["net"]*500)
+        self.assertEqual(with_div["div"], 3)
         ctx["USD"].scores[252] = {}
         self.assertRaises(ValueError, run)

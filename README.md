@@ -435,3 +435,20 @@ directory and isolated database configuration with
 opens a read-only database transaction and restores the local summary only for
 a matching committed receipt. Missing, corrupt or inconsistent evidence requires
 operator investigation. Never rerun an earlier production cycle.
+
+### Cost robustness
+
+GET /v2/economics accepts policy (default daily) and fractional (default true).
+QE_ECONOMICS_DIR selects an immutable local archive, default economics-v2.
+Each of two disjoint research panels and their union is assessed over eight
+adjacent quarters, two six-month phases, the following year and two full years.
+The initial EUR 500 is reset only in the isolated simulator at the start of
+each window. Do not compound these separately initialized quarter returns.
+The last year was already observed. The study cannot certify generalization.
+
+The engine now reports entries, additions, partial sales, full closures,
+notional and costs below EUR 5, and the mean inverse concentration of invested
+weights (zero when flat). Gross return uses identical fills with friction
+added back. Open and closed net cash flows include dividend accruals exactly
+once. Legacy win rate and profit factor describe disposals. The roundtrip
+metrics aggregate all legs and distributions through final disposal.
