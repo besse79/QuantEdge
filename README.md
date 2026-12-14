@@ -498,3 +498,36 @@ turnover, every fee component, open and closed P&L, and gross versus net
 for identical fills. Drift between venue opens remains measurable. These
 are retrospective out-of-fold diagnostics only. No blind future observations
 or certified historical memberships are assumed. No authorization is issued.
+
+### Filing corroboration and coverage limits
+
+Run `python -m scripts.filing_review --cache CACHE --manifest MANIFEST --extras EXTRAS --output NEW_DIRECTORY`
+against a read-only PostgreSQL session and the normalized SEC SQLite archive.
+Set QE_PAPER_DSN through the protected service environment. The importer
+joins exact instrument IDs and CIKs only. Unresolved roster rows are counted
+and excluded from identity joins. The command creates a new digest-addressed
+research archive. Test it on a restored database before installing as
+filings-v2. GET /v2/filing-review returns aggregate counts, optionally with
+?symbol=VZ to inspect the separate dated instruments for a ticker.
+
+A clause match requires a declared dividend amount in dollars or cents,
+ordinary common shares, and separately labelled record and payment dates.
+The match is a text heuristic. A normalized excerpt and the original source
+have distinct checksums. The source hash is an archived reference, not a
+recomputation from normalized text. SEC acceptance predating the event does
+not prove local availability, ex-date, entitlement or settlement. An empty
+result does not certify absence of other events.
+
+The observed free feeds cannot supply an independently certified historical
+universe, publication history and full adjustment methodology in this dataset.
+An alternative implementation should ingest versioned official constituent
+snapshots, identifier intervals, exchange notices, vendor basis and dated
+revisions through independent adapters. Archive original bytes and receive
+times before any normalization. Have a separate custodian compare membership
+row by row and attest event partitions including explicit zero-event windows.
+A signed dated attestation must cover the exact listing, calendar, currency,
+source hashes and price basis. Reject revisions absent at the decision cutoff.
+Use either raw prices with verified entitlements or a total return series
+without cash additions. Preserve tickers as aliases. Run the existing fixed
+rules on uncensored forward arrivals before considering admission. Never use
+ETF membership or a static list as a silent replacement for the strategy.

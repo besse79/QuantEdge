@@ -518,3 +518,22 @@ def forward_review(panel: str = "expanded", fractional: bool = True):
         return report(folder, panel, fractional)
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError, IndexError, AttributeError):
         raise HTTPException(503, detail="Inconsistent forward evaluation") from None
+
+
+@app.get("/v2/filing-review")
+def reviewed_filings(symbol: str = ""):
+    """A filing acceptance is not evidence of local availability or a cash credit."""
+    import psycopg
+    import re
+    from .v2.filings import report
+    if symbol and not re.fullmatch(r"[A-Z0-9.\-]{1,24}", symbol):
+        raise HTTPException(422, detail="Invalid symbol")
+    try:
+        folder = Path(os.environ.get("QE_FILING_REVIEW_DIR", "filings-v2"))
+        with psycopg.connect(os.environ["QE_PAPER_DSN"], connect_timeout=5,
+                             options="-c default_transaction_read_only=on -c statement_timeout=5000") as db:
+            db.read_only = True
+            db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            return report(db, folder, symbol)
+    except (OSError, psycopg.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
+        raise HTTPException(503, detail="Filing evidence unavailable") from None
