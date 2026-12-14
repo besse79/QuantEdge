@@ -452,3 +452,18 @@ weights (zero when flat). Gross return uses identical fills with friction
 added back. Open and closed net cash flows include dividend accruals exactly
 once. Legacy win rate and profit factor describe disposals. The roundtrip
 metrics aggregate all legs and distributions through final disposal.
+
+### Prospective membership evidence
+
+Keep the absolute path in `QE_MEMBERSHIP_APPROVALS` under independent custody,
+read-only to the worker, separate from the dated membership input directory.
+The JSON contract has `schema_version` 1 and `approvals` keyed by lowercase
+SHA-256 of exact manifest bytes. Each decision carries `approved`, `as_of`,
+`approved_at`, distinct `reviewer` and `producer`, and `sources` for SP500 and
+EURONEXT. Archive each official composition beside the registry under
+`sources/<sha256>`. See tests/test_prospective_approval.py for the exact fields.
+The reviewer must compare all rows against the primary documents and confirm
+coverage, dates and authority. Hash verification cannot authenticate a reviewer
+or establish that an arbitrary PDF is official. Never place test fixtures in the
+production registry. Each member needs a stable mkd_candidate UUID across the
+dated and current provider mappings. Missing evidence blocks PAPER.

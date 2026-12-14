@@ -25,7 +25,13 @@ def verify_membership(connection, manifest, *, day, provider):
                 rows=c.fetchall()
                 if len(rows)!=1:
                     raise ValueError("missing or ambiguous identifier: "+str(key))
-                expected.add(str(UUID(str(rows[0][0]))))
+                resolved = str(UUID(str(rows[0][0])))
+                if resolved in expected or any(
+                    str(UUID(str(member[field]))) != resolved
+                    for field in ("mkd_candidate", "instrument_id") if field in member
+                ):
+                    raise ValueError("duplicate or changed dated listing")
+                expected.add(resolved)
     if not expected:
         raise ValueError('empty EUR/USD universe')
     return expected
@@ -80,6 +86,15 @@ def verify_current_membership(connection, manifest, *, as_of, provider, expected
                         or instrument in {item["instrument_id"]
                                           for item in current.values()}):
                     raise ValueError("current membership identity differs from approved snapshot")
+                # Equality of the aggregate UUID set does not catch two swapped symbols.
+                if any(str(UUID(str(member[field]))) != instrument
+                       for field in ("mkd_candidate", "instrument_id") if field in member):
+                    raise ValueError("approved symbol changed instrument")
+                if "as_of" in manifest:
+                    day = date.fromisoformat(manifest["as_of"])
+                    begin = valid_from.date() if isinstance(valid_from, datetime) else valid_from
+                    if begin > day or day > as_of.date():
+                        raise ValueError("identifier not continuous from approval")
                 if status != "active":
                     raise ValueError("membership identity is not active at the signal cutoff")
                 current[identity_key] = {

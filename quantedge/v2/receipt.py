@@ -10,11 +10,16 @@ from .registry import require, stamp
 from .replay import unique
 
 
-def read_manifest(path, expected=None):
+def load_manifest_with_digest(path, expected=None):
     raw = Path(path).read_bytes()
+    digest = sha256(raw).hexdigest()
     if expected is not None:
-        require(sha256(raw).hexdigest() == expected, "membership manifest changed")
-    return json.loads(raw, object_pairs_hook=unique)
+        require(digest == expected, "membership manifest changed")
+    return json.loads(raw, object_pairs_hook=unique), digest
+
+
+def read_manifest(path, expected=None):
+    return load_manifest_with_digest(path, expected)[0]
 
 
 def claim(state):

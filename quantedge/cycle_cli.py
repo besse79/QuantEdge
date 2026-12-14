@@ -1,6 +1,7 @@
 """Run a PAPER cycle from a dated, independently approved membership manifest."""
 import argparse
-from .v2.receipt import read_manifest
+import os
+from .v2.membership import approved_manifest
 import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -100,11 +101,11 @@ def _latest_common_session(connection, expected_ids, mics, *, as_of):
 
 def _run_observed_paper(manifest_path, expected=None, schedule=None):
     config = require_observed_paper_configuration()
-    manifest = read_manifest(manifest_path, expected)
+    now = datetime.now(timezone.utc)
+    manifest = approved_manifest(manifest_path, expected, os.environ.get("QE_MEMBERSHIP_APPROVALS"), now)
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
     membership_day = date.fromisoformat(manifest["as_of"])
-    now = datetime.now(timezone.utc)
     benchmark_policy = load_benchmark_policy(
         config["benchmark_policy_file"], as_of=now)
     if membership_day >= now.date() or (now.date() - membership_day).days > 14:
@@ -168,11 +169,12 @@ def main():
     if not args.execute_paper:
         raise SystemExit("PAPER execution disabled")
     config = require_isolated_paper_configuration()
-    manifest=read_manifest(args.manifest, args.manifest_sha256)
+    now=datetime.now(timezone.utc)
+    manifest=approved_manifest(args.manifest, args.manifest_sha256,
+                               os.environ.get("QE_MEMBERSHIP_APPROVALS"), now)
     if manifest.get("membership_verified") is not True:
         raise ValueError("membership manifest not independently approved")
     day=date.fromisoformat(manifest["as_of"])
-    now=datetime.now(timezone.utc)
     if not day<args.execution_day or args.execution_day!=now.date():
         raise ValueError("execution must be the current next-session day; backdated PAPER cycles are disabled")
     provider="yahoo"
@@ -180,6 +182,7 @@ def main():
         mkd.read_only=True
         mkd.isolation_level=psycopg.IsolationLevel.REPEATABLE_READ
         expected=verify_membership(mkd,manifest,day=day,provider=provider)
+        verify_current_membership(mkd,manifest,as_of=now,provider=provider,expected_ids=expected)
         reports=[]
         sessions={}
         for mic in sorted({m["mic"] for members in manifest["markets"].values() for m in members if m["currency"] in ("EUR","USD")}):

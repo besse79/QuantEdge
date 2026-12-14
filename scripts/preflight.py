@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timezone, date
 from pathlib import Path
 import psycopg
-from quantedge.v2.receipt import read_manifest
+from quantedge.v2.membership import approved_manifest
 from quantedge.v2.review import review
 from quantedge.paper_authorization import require_observed_paper_configuration
 from quantedge.paper_benchmark import load_benchmark_policy
@@ -13,7 +13,10 @@ from quantedge.universe import verify_membership, verify_current_membership
 def inspect_manifest(path, now, db):
     if path.is_symlink() or not path.is_file():
         return False
-    manifest = read_manifest(path)
+    try:
+        manifest = approved_manifest(path, None, os.environ.get("QE_MEMBERSHIP_APPROVALS"), now)
+    except (ValueError, KeyError, TypeError):
+        return False
     if not isinstance(manifest, dict) or manifest.get('membership_verified') is not True:
         return False
     day = date.fromisoformat(manifest['as_of'])
@@ -43,6 +46,8 @@ def check():
     if not Path(root).is_absolute() or not Path(root).is_dir():
         raise ValueError('invalid approved manifest directory')
     blockers = []
+    if not os.environ.get("QE_MEMBERSHIP_APPROVALS"):
+        blockers.append("NO_INDEPENDENT_MEMBERSHIP_REGISTRY")
     with psycopg.connect(cfg['mkd_dsn'], options='-c default_transaction_read_only=on -c statement_timeout=15000') as db:
         db.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         if db.execute('SELECT current_database()').fetchone()[0] != 'market_data_hub':
