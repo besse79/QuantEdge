@@ -94,6 +94,31 @@ export default function Admission() {
   </main>;
 }
 
+const operations = {
+  split:"Fractionnement", reverse_split:"Regroupement", stock_dividend:"Distribution en actions",
+  free_allocation:"Attribution gratuite", spinoff:"Scission", merger:"Fusion",
+  spinoff_merger:"Scission puis fusion", spinoff_reverse:"Scission puis regroupement"
+};
+const states = {
+  completed:"opération réalisée", amendment_effective:"modification effective",
+  announced:"annonce seule", conditional:"sous conditions",
+  issuer_page_review_no_local_copy:"page émetteur sans copie locale"
+};
+function Transformation({terms}) {
+  if (!terms) return null;
+  if (terms.apply_price_factor !== false || terms.post_shares !== false)
+    return <p role="alert">Modalités non vérifiables</p>;
+  return <div>
+    <p><b>{operations[terms.operation]}</b> · {terms.terms_day} · {states[terms.terms_state] || "état non confirmé"}</p>
+    <p>Facteur de prix du fournisseur {terms.provider_price_factor} · {terms.adjacent_scale_corroborated ? "échelle corroborée" : "échelle à vérifier"}</p>
+    {terms.legs.length ? <ol>{terms.legs.map((leg,i) => <li key={i}>
+      {operations[leg.operation]} · {leg.source && leg.source+" → "}{leg.target || "titre initial"} · {leg.ratio}
+      {leg.time_et && " à "+leg.time_et+" (heure de New York)"}
+    </li>)}</ol> : <p>Ratio documentaire {terms.terms_ratio}</p>}
+    <small>Aucun ajustement supplémentaire ni mouvement de titres autorisé.</small>
+  </div>;
+}
+
 function History({id}) {
   const [detail, setDetail] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -119,6 +144,7 @@ function History({id}) {
       {!detail.events.length && <p>Aucune opération dans ce relevé.</p>}
       {detail.events.map((event,i) => <section key={i}>
         <strong>{event.effective} · {event.resolution}</strong>
+        <Transformation terms={event.transformation} />
         {event.flags.includes("FOREIGN_IDENTITY") && <p>Autre émetteur · rejet</p>}
         <p>Annonce {event.announcement || "inconnue"} · Publication {event.published_at ? stamp(event.published_at) : "inconnue"}</p>
         <p>Observation disponible le {stamp(event.available_at)} · Preuves réunies le {stamp(event.evidence_at)} à Paris</p>
