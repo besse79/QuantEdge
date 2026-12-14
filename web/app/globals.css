@@ -88,3 +88,5 @@ main.qe-research-page, main.qe-paper-page {
 .review-list p { margin:8px 0; font-size:14px; }
 .review summary { color:#1e40af; font-weight:650; cursor:pointer; }
 .review button:disabled { opacity:.55; cursor:default; }
+.qe-history button { margin-top:12px; }
+.qe-history section { padding:12px 0; border-top:1px solid #cbd5e1; }
