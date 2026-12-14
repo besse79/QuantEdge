@@ -505,3 +505,16 @@ def economics_review(policy: str = "daily", fractional: bool = True):
         return report(folder, policy, fractional)
     except (OSError, ValueError, TypeError, KeyError, ArithmeticError, IndexError):
         raise HTTPException(503, detail="Economic evidence unavailable or inconsistent") from None
+
+
+@app.get("/v2/economics/walk-forward")
+def forward_review(panel: str = "expanded", fractional: bool = True):
+    """Continuous out-of-fold account versus seven frozen policies and two stresses."""
+    from .v2.forward import report
+    if panel not in ("prior", "expanded", "new24", "new48"):
+        raise HTTPException(422, detail="Unknown research panel")
+    folder = Path(os.environ.get("QE_ECONOMICS_DIR", "economics-v2"))
+    try:
+        return report(folder, panel, fractional)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, IndexError, AttributeError):
+        raise HTTPException(503, detail="Inconsistent forward evaluation") from None
