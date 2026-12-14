@@ -33,7 +33,9 @@ class CycleCliBenchmarkWiringTests(unittest.TestCase):
             manifest_path.write_text(json.dumps({
                 "membership_verified": True, "as_of": "2026-12-10",
                 "markets": {"SP500": [], "EURONEXT": []}}), encoding="utf-8")
-            with patch.object(cycle_cli, "require_observed_paper_configuration",
+            with patch.object(cycle_cli, "approved_manifest", return_value=json.loads(manifest_path.read_text())), \
+                 patch.object(cycle_cli, "datetime", wraps=datetime) as clock, \
+                 patch.object(cycle_cli, "require_observed_paper_configuration",
                               return_value={"mkd_dsn": "mkd", "paper_dsn": "paper",
                                             "benchmark_policy_file": "private-policy",
                                             "allow_staged_simulation": True,
@@ -55,6 +57,7 @@ class CycleCliBenchmarkWiringTests(unittest.TestCase):
                               return_value={"source": "MKD_PAPER_SIMULATION_HISTORY",
                                             "ranked": [], "rejected": []}), \
                  patch.object(cycle_cli, "run_eod_paper_cycle", return_value={"status": "recorded"}) as cycle:
+                clock.now.return_value = now
                 cycle_cli._run_observed_paper(str(manifest_path))
         self.assertIs(cycle.call_args.kwargs["fractional"], True)
         self.assertEqual(cycle.call_args.kwargs["fee"], 0.5)
