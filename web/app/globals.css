@@ -78,3 +78,13 @@ main.qe-research-page, main.qe-paper-page {
   .qe-nav a { padding-inline: 8px; font-size: 14px; }
   main.qe-research-page, main.qe-paper-page { width: min(100% - 20px, 1040px); margin-top: 14px; padding: 20px; }
 }
+
+.review { overflow-wrap:anywhere; }
+.review-controls { display:flex; flex-wrap:wrap; gap:14px; align-items:end; margin:18px 0; }
+.review-controls label { display:grid; gap:6px; min-width:0; max-width:100%; }
+.review-controls input,.review-controls select { min-width:0; width:100%; padding:10px; font:inherit; border:1px solid #94a3b8; border-radius:8px; }
+.review-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; }
+.review-list article { background:var(--qe-page); padding:16px; border-radius:10px; line-height:1.45; }
+.review-list p { margin:8px 0; font-size:14px; }
+.review summary { color:#1e40af; font-weight:650; cursor:pointer; }
+.review button:disabled { opacity:.55; cursor:default; }
