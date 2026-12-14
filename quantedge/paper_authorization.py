@@ -43,6 +43,13 @@ def require_observed_paper_configuration(environ=None):
         raise ValueError("observed PAPER cycle cannot run with live execution enabled")
     if env.get("QE_PAPER_FX_PROVIDER", "ecb") != "ecb":
         raise ValueError("observed PAPER requires qualified ECB FX")
+    from decimal import Decimal
+    import re
+    mode = env.get("QE_PAPER_FRACTIONAL", "0")
+    fee = env.get("QE_PAPER_FEE_EUR", "0")
+    if mode not in ("0", "1") or not re.fullmatch(r"[0-9]{1,10}(?:[.][0-9]{1,8})?", fee):
+        raise ValueError("invalid observed PAPER sizing or fee")
+    config.update(fractional=mode == "1", fee=Decimal(fee))
     config["fx_provider"] = "ecb"
     config["allow_staged_simulation"] = (
         env.get("QE_PAPER_ALLOW_STAGED_SIMULATION") == "1")

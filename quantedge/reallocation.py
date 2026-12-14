@@ -46,7 +46,7 @@ def rebalance(account, ranked, prices, *, session, fee=0, max_positions=5,
     budget=equity*Decimal("0.20")
     def size(amount):
         return amount.quantize(Decimal("0.000001"),rounding="ROUND_DOWN") if fractional else int(amount)
-    desired={k:size(max(Decimal(0),budget-(fee if fractional else 0))/px[k]) for k in targets}
+    desired={k:size(max(Decimal(0),budget-(fee if fractional or not use_sale_proceeds else 0))/px[k]) for k in targets}
     orders=[]
     def add(k,side,q):
         orders.append(dict(event_id=str(uuid5(NAMESPACE_URL,f"qe:{session}:{k}:{side}")),instrument_id=k,side=side,quantity=q))
