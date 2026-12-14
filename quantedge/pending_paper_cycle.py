@@ -343,7 +343,7 @@ def _cancel_pending_order(paper, order_id, reason):
 
 def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                         allow_staged_simulation=False, authorized=False,
-                        fee=0, fx_provider="ecb", fractional=False):
+                        fee=0, fx_provider="ecb", fractional=False, schedule=None):
     """Queue signal-time orders and confirm older ones only from later EOD data."""
     if authorized is not True:
         raise ValueError("PAPER execution disabled")
@@ -385,6 +385,15 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                 raise ValueError("isolated PAPER database required")
             require_observed_paper_schema(paper)
             cursor.execute("SELECT pg_advisory_xact_lock(81722026)")
+            if schedule is not None:
+                from .v2.receipt import lookup, store
+                if schedule["execution_day"] != as_of.astimezone(timezone.utc).date().isoformat():
+                    raise ValueError("scheduler day changed")
+                prior = lookup(paper, schedule)
+                if prior is not None:
+                    if prior["cycle_fingerprint"] != fingerprint:
+                        raise ValueError("different cycle for claimed day")
+                    return dict(prior, status="duplicate", filled=[], new_orders_pending=0)
             cursor.execute("SELECT cash FROM qe_paper_account WHERE id=1 FOR UPDATE")
             if cursor.fetchone() is None:
                 raise ValueError("PAPER account not initialized")
@@ -393,6 +402,8 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                 VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING cycle_fingerprint
             """, (fingerprint, signal_at, report["source"]))
             if cursor.fetchone() is None:
+                if schedule is not None:
+                    raise ValueError("manual or previous-day cycle already recorded")
                 account = snapshot(paper)
                 staged = (any(row["quality_status"] == "staged_unverified" for row in rows)
                           or bool(account.get("data_warning")))
@@ -556,7 +567,7 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
         cycle_warning = (
             "staged_unverified — simulation PAPER uniquement, non certifiée"
             if staged else "PAPER simulation only; execution_authorized=false")
-        return {"status": "recorded", "cycle_fingerprint": fingerprint,
+        result = {"status": "recorded", "cycle_fingerprint": fingerprint,
                 "paper_exclusions": paper_exclusions,
                 "filled": filled, "new_orders_pending": len(planned),
                 "pending_total": pending_count,
@@ -565,3 +576,6 @@ def run_eod_paper_cycle(mkd, paper, report, expected_ids, *, as_of,
                 "data_warning": cycle_warning,
                 "execution_authorized": False,
                 "live_execution_authorized": False}
+        if schedule is not None:
+            store(paper, schedule, result)
+        return result

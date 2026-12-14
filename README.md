@@ -413,3 +413,25 @@ body under its SHA-256 and a lineage.sha256 pointer to a dated issuer index.
 Only documentary observations available by the review cutoff may be used.
 A ticker change does not authorize splicing returns. No matching event in this
 partition provides no assurance that the instrument had no corporate actions.
+
+### Observed scheduler recovery
+
+Before deploying this worker restore and verify a backup of quantedge_paper.
+Apply scripts/migrations/observed_receipt.sql to that database. The additive
+columns are nullable for prior cycles. The partial unique index covers only
+days recorded by the observed scheduler. Roll back the worker with these
+columns in place. Never drop a receipt to retry a session.
+
+Use scripts.preflight as the read-only service condition. The current review
+is diagnostic only and cannot authorize PAPER. A nonempty event relation alone
+does not certify completeness. The condition requires independent out-of-sample
+and PAPER approvals. The timer must stay inactive while these are missing.
+
+The scheduler binds the actual manifest bytes, start, UTC day and MKD report
+digest to its private state. Observed postings, mark and receipt commit together.
+After a crash with a running or failed local claim, use the same private state
+directory and isolated database configuration with
+`python -m scripts.reconcile_paper YYYY-MM-DD`. It obtains the scheduler lock,
+opens a read-only database transaction and restores the local summary only for
+a matching committed receipt. Missing, corrupt or inconsistent evidence requires
+operator investigation. Never rerun an earlier production cycle.

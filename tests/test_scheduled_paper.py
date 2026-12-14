@@ -37,6 +37,7 @@ class ScheduledPaperTests(unittest.TestCase):
             }
             runner = unittest.mock.Mock(return_value=unittest.mock.Mock(
                 stdout=json.dumps({"status": "recorded", "filled": [],
+                                   "execution_authorized":False, "live_execution_authorized":False,
                                    "new_orders_pending": 2,
                                    "pending_total": 2,
                                    "paper_exclusions": [{"symbol": "CSG.AS",
@@ -45,7 +46,7 @@ class ScheduledPaperTests(unittest.TestCase):
                                    "data_warning": "staged_unverified — simulation PAPER uniquement, non certifiée"}),
                 returncode=0))
             with patch("scripts.scheduled_paper.wait_for_mkd_success",
-                       return_value={"sha256": "fixture", "success": True}):
+                       return_value={"sha256": "a"*64, "success": True}):
                 result = run_scheduled_paper(now=now, environ=env, runner=runner)
             self.assertEqual(result["status"], "success")
             self.assertEqual(result["trade_count"], 0)
@@ -57,6 +58,8 @@ class ScheduledPaperTests(unittest.TestCase):
             self.assertFalse(result["live_execution_authorized"])
             args = runner.call_args.args[0]
             self.assertIn("--observed-paper", args)
+            self.assertEqual(args[args.index("--claim-sha256")+1], result["claim_sha256"])
+            self.assertEqual(args[args.index("--manifest-sha256")+1],result["manifest_sha256"])
             self.assertNotIn("--execute-paper", args)
 
     def test_cet_1405_blocks_until_xnys_session_close(self):
@@ -87,7 +90,7 @@ class ScheduledPaperTests(unittest.TestCase):
             }
             runner = unittest.mock.Mock()
             with patch("scripts.scheduled_paper.wait_for_mkd_success",
-                       return_value={"sha256": "fixture", "success": True}):
+                       return_value={"sha256": "a"*64, "success": True}):
                 result = run_scheduled_paper(now=now, environ=env, runner=runner)
             self.assertEqual(result["status"], "not_ready")
             self.assertIn("not complete yet", result["reason"])
@@ -121,7 +124,7 @@ class ScheduledPaperTests(unittest.TestCase):
             }
             runner = unittest.mock.Mock()
             with patch("scripts.scheduled_paper.wait_for_mkd_success",
-                       return_value={"sha256": "fixture", "success": True}):
+                       return_value={"sha256": "a"*64, "success": True}):
                 result = run_scheduled_paper(now=now, environ=env, runner=runner)
             self.assertEqual(result["status"], "not_ready")
             self.assertIn("not today", result["reason"])

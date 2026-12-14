@@ -13,6 +13,8 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from quantedge.calendar import exchange_sessions
+from quantedge.v2.receipt import claim
+from quantedge.v2.replay import unique
 from quantedge.paper_authorization import (require_isolated_paper_configuration,
                                            require_observed_paper_configuration)
 from scripts.scheduled_scanner import wait_for_mkd_success
@@ -115,15 +117,19 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                 fcntl.flock(mkd_lock.fileno(), fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise RuntimeError("MKD collection is concurrent with PAPER cycle") from None
-            manifest_dir = Path(env.get("MKD_APPROVED_MANIFEST_DIR") or
-                                env.get("QE_APPROVED_MANIFEST_DIR", ""))
-            if not manifest_dir.is_dir():
+            approved = env.get("MKD_APPROVED_MANIFEST_DIR") or env.get("QE_APPROVED_MANIFEST_DIR")
+            if not approved:
+                raise ValueError("explicit approved manifest directory required")
+            manifest_dir = Path(approved)
+            if not manifest_dir.is_absolute() or not manifest_dir.is_dir():
                 raise ValueError("approved universe manifest directory is unavailable")
             last_error = None
             for path in sorted(manifest_dir.glob("*.json"), reverse=True):
                 try:
+                    if path.is_symlink() or not path.is_file():
+                        raise ValueError("regular manifest file required")
                     raw = path.read_bytes()
-                    manifest = json.loads(raw)
+                    manifest = json.loads(raw, object_pairs_hook=unique)
                     if observed_mode:
                         if manifest.get("membership_verified") is not True:
                             raise ValueError("membership manifest not independently approved")
@@ -154,6 +160,8 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                          "manifest_sha256": hashlib.sha256(raw).hexdigest(),
                          "mkd_report_sha256": mkd["sha256"],
                          "execution_authorized": False}
+                if observed_mode:
+                    state["claim_sha256"] = claim(state)["claim_sha256"]
                 claim_fd = os.open(state_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
                 with os.fdopen(claim_fd, "w", encoding="utf-8") as output:
                     json.dump(state, output, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -161,9 +169,10 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                     os.fsync(output.fileno())
                 try:
                     arguments = [sys.executable, "-m", "quantedge.cycle_cli",
-                                 "--manifest", str(path)]
+                                 "--manifest", str(path), "--manifest-sha256", state["manifest_sha256"]]
                     if observed_mode:
-                        arguments.append("--observed-paper")
+                        arguments.extend(["--observed-paper", "--scheduler-day", state["execution_day"],
+                                          "--claim-sha256", state["claim_sha256"]])
                     else:
                         arguments.extend(["--execution-day", execution_day.isoformat(),
                                           "--execute-paper"])
@@ -172,8 +181,11 @@ def run_scheduled_paper(*, now=None, environ=None, runner=subprocess.run,
                     result = json.loads(completed.stdout)
                     if result.get("status") not in ("recorded", "duplicate"):
                         raise RuntimeError("cycle CLI returned an unexpected status")
+                    if observed_mode and (result.get("live_execution_authorized") is not False
+                                          or result.get("execution_authorized") is not False):
+                        raise RuntimeError("unverified PAPER-only result")
                     state.update(status="success", finished_at=datetime.now(timezone.utc).isoformat(),
-                                 result_status=result["status"],
+                                 result_status=result["status"], cycle_fingerprint=result.get("cycle_fingerprint"),
                                  trade_count=len(result.get("orders", result.get("filled", []))),
                                  new_orders_pending=result.get("new_orders_pending", 0),
                                  paper_exclusions=result.get("paper_exclusions", []),

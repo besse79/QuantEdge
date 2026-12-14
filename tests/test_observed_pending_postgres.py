@@ -342,6 +342,49 @@ class PendingOrderPostgresTests(unittest.TestCase):
         self.assertEqual(first["pending_total"],1)
         self.assertEqual(first["mark"]["status"],"recorded")
 
+    def test_repair_after_commit_without_replay(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from quantedge.v2.receipt import claim
+        from scripts.reconcile_paper import reconcile
+        from unittest.mock import patch
+        report, expected, cutoff = self.report_fixture()
+        day = cutoff.date()
+        state = dict(status="running", execution_day=str(day), started_at=cutoff.isoformat(),
+                     execution_authorized=False, manifest_sha256="b"*64, mkd_report_sha256="a"*64)
+        schedule = claim(state)
+        state.update(schedule)
+        migration = (Path(__file__).parents[1]/"scripts/migrations/observed_receipt.sql").read_text()
+        dsn = os.environ["QE_TEST_PAPER_DSN"]
+        with psycopg.connect(dsn, autocommit=True) as db:
+            db.execute(migration)
+            db.execute(migration)
+            def run():
+                return run_eod_paper_cycle(None, db, report, expected, as_of=cutoff,
+                                           schedule=schedule, authorized=True)
+            with patch("quantedge.v2.receipt.store", side_effect=ValueError("crash")):
+                self.assertRaisesRegex(ValueError, "crash", run)
+            for table in ("qe_paper_observed_cycle","qe_paper_pending_order","qe_paper_mark"):
+                self.assertEqual(db.execute("SELECT count(*) FROM "+table).fetchone(), (0,))
+            result = run()
+            self.assertEqual(run()["status"],"duplicate")
+            with patch.dict(schedule,claim_sha256="0"*64):
+                self.assertRaisesRegex(ValueError, "inconsistent scheduler receipt", run)
+            db.read_only=True
+            with TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                (folder/"scheduler.lock").touch()
+                path = folder / (str(day)+".json")
+                path.write_text(json.dumps(dict(state, manifest_sha256="e"*64)))
+                self.assertRaises(ValueError, reconcile, db, folder, day)
+                path.write_text(json.dumps(state))
+                self.assertEqual(reconcile(db,folder,day),"recovered")
+                restored = json.loads(path.read_text())
+                self.assertEqual(restored["mark"],result["mark"])
+                self.assertEqual(restored["cycle_fingerprint"],result["cycle_fingerprint"])
+                self.assertEqual(reconcile(db,folder,day),"already_recorded")
+                self.assertEqual(db.execute("SELECT count(*) FROM qe_paper_observed_cycle").fetchone(),(1,))
+
     def test_eod_cycle_is_idempotent_in_postgresql(self):
         report, expected, as_of = self.report_fixture()
         first = self.run_report(report, expected, as_of)
