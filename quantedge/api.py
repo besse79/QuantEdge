@@ -25,9 +25,21 @@ class ResearchRequest(BaseModel):
     cash: float = Field(default=500, gt=0, le=1000000, allow_inf_nan=False)
     fee: float = Field(default=0, ge=0, le=1000, allow_inf_nan=False)
 
+def _release(root):
+    try:
+        version = (root / "SOURCE_SHA").read_text("ascii").strip()
+    except (OSError, UnicodeError):
+        return None
+    return version if re.fullmatch(r"[a-f0-9]{40}", version) and root.name == version else None
+
+
+# Bind to the running code when imported, even during an atomic link switch.
+_RELEASE = _release(Path(__file__).resolve().parents[1])
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok", "mode": "research_only"}
+    return {"status": "ok", "mode": "research_only", "source_sha": _RELEASE}
 
 
 _SCAN_STATE_NAME = re.compile(r"^\d{4}-\d{2}-\d{2}\.json$")
