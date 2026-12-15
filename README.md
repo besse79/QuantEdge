@@ -547,3 +547,10 @@ original continuous path exactly before comparison. The rule choices are
 held fixed, without refitting. The archive is bound to the walk-forward
 digest. This is a retrospective sensitivity test on survivor panels.
 It neither establishes a superior policy nor grants PAPER permission.
+
+For a declaration split across two sentences, the filing review requires
+a board declaration or authorization, a single cash amount per common
+share, an immediate dividend reference, and separately labelled record
+and payment dates. Conditional wording or an intervening sentence blocks
+this match. These clauses corroborate terms only. Keep the two observation
+dates separate and never infer publication or adjustment authority.

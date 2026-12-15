@@ -18,6 +18,49 @@ def day_pattern(day):
                       r'/0?'+str(d.day)+r'/'+str(d.year)+r'|'+day+r')\b',re.I)
 
 
+# The second sentence must refer directly to the dividend just declared.
+# No general cross-sentence date search, vague share class or bare approval.
+BOARD = re.compile(
+    r"\bboard of (?:directors|trustees) (?:has )?(?:declared|authorized) "
+    r"(?:a |an |the )?(?:regular |quarterly |cash |common |annual ){0,4}dividend"
+    r"(?: on (?:shares of )?(?:its |the company['’]s )?common stock)? of\s*$", re.I)
+SHARES = re.compile(
+    r"^\s+per (?:outstanding )?(?:common )?share"
+    r"(?: (?:of|on) (?:its |the company['’]s )?(?:outstanding )?common stock)?"
+    r"(?:, unchanged from the prior quarter)?"
+    r"(?:\. (?:the|such|this) (?:quarterly |cash |common stock ){0,3}dividend "
+    r"(?:(?:shall|will) be |is )|, )", re.I)
+BLOCK = re.compile(
+    r"\b(?:proposed|contingent|subject to|conditional|optional|election|special|"
+    r"preferred|if|unless|would|not|may|could|cancelled|canceled|estimated)\b", re.I)
+
+
+def board_terms(left, tail, rec, pay):
+    declaration = BOARD.search(left)
+    connection = SHARES.match(tail)
+    if not declaration or not connection:
+        return False
+    if not re.search(r"\bcommon (?:stock|share)\b", declaration.group()+connection.group(), re.I):
+        return False
+    sentence = tail[connection.end():]
+    r, p = rec.search(sentence), pay.search(sentence)
+    if not r or not p or r.span() == p.span():
+        return False
+    end = max(r.end(), p.end())
+    body = sentence[:end]
+    rest = sentence[end:].lstrip()
+    if (rest and not rest.startswith(".") or CASH.search(body)
+            or BLOCK.search(body) or re.search(r"[;:]|[.]\s+[A-Z]", body)):
+        return False
+    if not re.match(r"^(?:paid|payable)\b", body, re.I):
+        return False
+    record = sentence[:r.start()]
+    payment = sentence[:p.start()]
+    return bool(re.search(r"\b(?:stockholders|shareholders|holders) of record\b[^0-9]{0,55}$",
+                          record, re.I)
+                and re.search(r"\b(?:payment date of|paid|payable)(?: on)?\s+$", payment, re.I))
+
+
 def excerpt(text, amount, record, payment, anchor):
     """Require one amount, separate date labels and common shares in one passage."""
     rec, pay = day_pattern(record), day_pattern(payment)
@@ -28,9 +71,12 @@ def excerpt(text, amount, record, payment, anchor):
         if value!=Decimal(amount):
             continue
         left=text[max(0,hit.start()-170):hit.start()]
+        tail=text[hit.end():hit.end()+365]
+        if board_terms(left, tail, rec, pay):
+            matches.append(hit.start())
+            continue
         if not DECLARATION.search(left) or re.search(r'[.;]\s+[A-Z]',left.split('dividend')[-1]):
             continue
-        tail=text[hit.end():hit.end()+365]
         r,p=rec.search(tail),pay.search(tail)
         if not r or not p or r.span()==p.span():
             continue
