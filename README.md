@@ -531,3 +531,19 @@ Use either raw prices with verified entitlements or a total return series
 without cash additions. Preserve tickers as aliases. Run the existing fixed
 rules on uncensored forward arrivals before considering admission. Never use
 ETF membership or a static list as a silent replacement for the strategy.
+
+### Paired opening exposure reductions
+
+GET /v2/economics/safety-trims accepts the same panel and fractional parameters
+as walk-forward. A safety sale still executes immediately when the conservative
+20% opening limit binds. The paired experiment sells down to 18% on that
+occasion, using the existing two-point tolerance. A stricter target or a full
+exit always wins. No extra purchase or deferral is allowed. Other holdings
+remain untouched until a rule actually applies.
+
+Use quantedge.v2.trims.paired with the original EUR and USD input panels and
+validated forward document. Each of three fee schedules must reproduce its
+original continuous path exactly before comparison. The rule choices are
+held fixed, without refitting. The archive is bound to the walk-forward
+digest. This is a retrospective sensitivity test on survivor panels.
+It neither establishes a superior policy nor grants PAPER permission.
