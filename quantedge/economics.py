@@ -223,7 +223,10 @@ def decision(cash, held, prices, rank, scores, policy, fee, fraction, due, *, fo
     return picks, targets
 
 
-def open_batch(c, fee, policy, frac, cash, held, target, marks, other, allowance):
+def open_batch(c, fee, policy, frac, cash, held, target, marks, other, allowance, *,
+               trim_buffer=ZERO):
+    if not isinstance(trim_buffer, D) or trim_buffer not in (ZERO, D(".02")):
+        raise ValueError("unapproved trim comparison")
     local = {k: q for k, q in held.items() if k not in other}
     foreign = sum((marks[k] * q for k, q in held.items() if k in other), ZERO)
     if (
@@ -255,7 +258,12 @@ def open_batch(c, fee, policy, frac, cash, held, target, marks, other, allowance
     orders = []
     blocked = 0
     for k, q in sorted(local.items()):
-        wanted = min(target.get(k, ZERO), floorq(cap / marks[k], frac))
+        # A safety sale cannot be deferred. Once forced, leave room for
+        # subsequent drift without adding another order. Never expand a target.
+        limit = floorq(cap / marks[k], frac)
+        if trim_buffer and q > limit:
+            limit = floorq((CAP - trim_buffer) * safe / marks[k], frac)
+        wanted = min(target.get(k, ZERO), limit)
         if wanted >= q:
             continue
         units = q - wanted
@@ -321,6 +329,7 @@ def simulate(
     proportional_bps: int = 0,
     schedule=None,
     exclusions=None,
+    trim_buffer=ZERO,
 ):
     """Use externally audited sessions, decimal EUR marks and dated 12-1 scores.
     Dividends accrue separately and never fund purchases. Exposure is checked
@@ -436,7 +445,7 @@ def simulate(
                 targets,
                 marks,
                 ctx["EUR" if c == "USD" else "USD"].a,
-                allowance,
+                allowance, trim_buffer=trim_buffer,
             )
             count["slot_block"] += blocked
             for k, q in fills:

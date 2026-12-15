@@ -520,6 +520,19 @@ def forward_review(panel: str = "expanded", fractional: bool = True):
         raise HTTPException(503, detail="Inconsistent forward evaluation") from None
 
 
+@app.get("/v2/economics/safety-trims")
+def trim_review(panel: str = "expanded", fractional: bool = True):
+    """Paired safety trims under unchanged quarterly decisions and costs."""
+    from .v2.trims import report
+    if panel not in ("prior", "expanded", "new24", "new48"):
+        raise HTTPException(422, detail="Unknown research panel")
+    folder = Path(os.environ.get("QE_ECONOMICS_DIR", "economics-v2"))
+    try:
+        return report(folder, panel, fractional)
+    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, IndexError, AttributeError):
+        raise HTTPException(503, detail="Inconsistent safety comparison") from None
+
+
 @app.get("/v2/filing-review")
 def reviewed_filings(symbol: str = ""):
     """A filing acceptance is not evidence of local availability or a cash credit."""
