@@ -43,3 +43,25 @@ class Filings(TestCase):
     def test_cents(self):
         body=self.body.replace("$0.125","12.5 cents")
         self.assertEqual(excerpt(body,*self.event["source_terms"][1:],self.doc["offset"]),self.doc["offset"])
+
+    def test_two_sentences_need_explicit_link(self):
+        text = ("The board of directors declared a quarterly dividend of $0.125 per common share. "
+                "This dividend will be paid to stockholders of record on March 1, 2026, "
+                "with a payment date of March 18, 2026.")
+        def match(body):
+            return excerpt(body, *self.event["source_terms"][1:], body.index("$"))
+        self.assertEqual(match(text), text.index("$"))
+        for old,new in (("This dividend", "Another dividend"), ("common", "preferred"),
+                        ("declared", "proposed"), ("quarterly", "special"),
+                        ("paid to", "paid subject to approval to"), ("record", "payment"),
+                        ("payment date", "record date"), ("$0.125", "$0.1251"),
+                        ("2026.", "2026, contingent on approval.")):
+            with self.subTest(change=new):
+                self.assertIsNone(match(text.replace(old,new)))
+
+    def test_reversed_date_order_and_nonpayment(self):
+        text = ("Board of directors authorized a cash dividend of $0.125 per share on its common stock. "
+                "The dividend is payable on March 18, 2026 to shareholders of record on March 1, 2026.")
+        for variant in (text.replace("payable", "not payable"), text.replace("March 18", "March 19"), text.replace("stock.", "stock. Extra sentence.")):
+            self.assertIsNone(excerpt(variant,*self.event["source_terms"][1:],variant.index("$")))
+        self.assertEqual(excerpt(text,*self.event["source_terms"][1:],text.index("$")),text.index("$"))
