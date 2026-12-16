@@ -550,3 +550,13 @@ def reviewed_filings(symbol: str = ""):
             return report(db, folder, symbol)
     except (OSError, psycopg.Error, KeyError, ValueError, TypeError, ArithmeticError, AttributeError):
         raise HTTPException(503, detail="Filing evidence unavailable") from None
+
+
+@app.get("/v2/listing-gaps")
+def listing_gaps(details: bool = False):
+    """Dated research inventory. The ETF proxy never establishes index membership."""
+    from .v2.listings import read
+    try:
+        return read(Path("listings-v2"), details)
+    except (OSError, ValueError, TypeError, KeyError):
+        raise HTTPException(503, detail="Listing evidence unavailable") from None
