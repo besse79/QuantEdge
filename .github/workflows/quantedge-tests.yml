@@ -1,6 +1,7 @@
 name: QuantEdge unit tests
 on:
   push:
+    branches: [main]
     paths:
       - 'quantedge/**'
       - 'tests/**'
@@ -18,6 +19,10 @@ on:
       - 'systemd/**'
       - 'requirements.txt'
       - '.github/workflows/quantedge-tests.yml'
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
