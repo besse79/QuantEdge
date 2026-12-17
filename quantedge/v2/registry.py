@@ -492,7 +492,7 @@ def coverage(events, instrument, start, end, at, *, certificate=None, historical
             or c.get("end") != end
             or c.get("verified") is not True
             or c.get("manifest_sha256") != digest
-            or not c.get("source")
+            or not isinstance(c.get("source"), str) or not c["source"].strip()
             or not c.get("identity_verified") is True
             or not c.get("basis_verified") is True
         ):
@@ -504,7 +504,7 @@ def coverage(events, instrument, start, end, at, *, certificate=None, historical
         if historical and not c.get("published_at"):
             reasons.add("COVERAGE_PUBLICATION_UNKNOWN")
         if c.get("published_at") and stamp(c["published_at"]) > stamp(
-            c["available_at"]
+            c["observed_at"]
         ):
             reasons.add("COVERAGE_PUBLICATION_LATE")
         if hi > cutoff.astimezone(ZoneInfo(c["zone"])).date():

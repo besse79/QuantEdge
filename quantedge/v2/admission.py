@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal as D
 from math import isfinite
+import re
 
 from quantedge.factors import Observation, factor_snapshot
 
@@ -27,6 +28,11 @@ def validate(b):
 def composite(primary, secondary, calendar, identity, decision):
     """Never replace a primary quote. Require exact identity, scale and four overlaps."""
 
+    if (not calendar or list(calendar) != sorted(set(calendar))
+            or not all(identity.get(k) for k in ("id", "mic", "currency"))
+            or identity.get("basis") not in ("raw", "split_normalized")):
+        raise ValueError("identity, basis or calendar")
+
     def series(rows):
         out = {}
         for b in rows:
@@ -35,8 +41,8 @@ def composite(primary, secondary, calendar, identity, decision):
                 raise ValueError("calendar")
             if (
                 any(b.get(k) != v for k, v in identity.items())
-                or not b["provider"]
-                or not b["digest"]
+                or not isinstance(b.get("provider"), str) or not b["provider"].strip()
+                or not re.fullmatch("[0-9a-f]{64}", b.get("digest") or "")
             ):
                 raise ValueError("identity or basis")
             if clock(b["seen"]) > clock(decision) or (
@@ -47,6 +53,13 @@ def composite(primary, secondary, calendar, identity, decision):
         return out
 
     a, b = series(primary), series(secondary)
+    def providers(rows):
+        return {r["provider"].strip().casefold() for r in rows.values()}
+
+    if (not a or len(providers(a)) != 1 or len(providers(b)) > 1
+            or providers(a) & providers(b)
+            or {r["digest"] for r in a.values()} & {r["digest"] for r in b.values()}):
+        raise ValueError("non-independent or mixed feeds")
     for d in a.keys() & b.keys():
         if a[d]["volume"] != b[d]["volume"] or any(
             abs(D(str(a[d][k])) - D(str(b[d][k]))) > D(".00001")
