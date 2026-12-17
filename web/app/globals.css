@@ -90,3 +90,9 @@ main.qe-research-page, main.qe-paper-page {
 .review button:disabled { opacity:.55; cursor:default; }
 .qe-history button { margin-top:12px; }
 .qe-history section { padding:12px 0; border-top:1px solid #cbd5e1; }
+
+.qe-gate { margin: 20px 0; padding: 16px 20px; border-left: 4px solid #ca8a04; background: #fffbeb; color: #422006; overflow-wrap: anywhere; }
+.qe-gate h2, .qe-gate p:last-child { margin: 0; }
+.qe-gate li { margin: 6px 0; }
+.qe-gate small { display: block; margin-bottom: 12px; }
+.qe-gate a { color: #1e40af; }
