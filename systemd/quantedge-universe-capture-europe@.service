@@ -1,9 +1,17 @@
 [Unit]
+StartLimitIntervalSec=10min
+StartLimitBurst=2
 Description=QuantEdge forward-only MKD universe capture for European markets (%i)
 After=network.target
 
 [Service]
-Type=oneshot
+# Type=exec supports selective restart and keeps the timer busy until exit.
+# Python returns 0, 1 or 2. Reserve 226 for systemd namespace setup.
+Type=exec
+Restart=no
+RestartForceExitStatus=226
+RestartSec=45s
+RuntimeMaxSec=10min
 UMask=0077
 WorkingDirectory=%h/quantedge-preview/releases/%i
 Environment="MKD_DSN=dbname=market_data_hub user=benoit host=/var/run/postgresql port=5433"
