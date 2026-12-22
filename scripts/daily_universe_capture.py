@@ -106,9 +106,15 @@ def _require_same_day_mkd_success(*, evidence_dir, timer_unit, service_unit, now
     service = _systemd_properties(service_unit, ("ActiveState", "Result"), runner=runner)
     if service["ActiveState"] in ("active", "activating", "reloading"):
         raise RuntimeError("MKD daily collection is still running")
+    triggered = _trigger_day(timer["LastTriggerUSec"])
+    # The Tue-Sat EOD collector does not run on Monday. Only the identity
+    # snapshot is independent of candles. Never attest EOD success here.
+    if (utc_day.weekday() == 0 and triggered == utc_day - timedelta(days=2)
+            and service["ActiveState"] in ("inactive", "failed")):
+        return None
     if service["ActiveState"] == "failed" or service["Result"] != "success":
         raise RuntimeError("MKD daily collection has not succeeded")
-    if _trigger_day(timer["LastTriggerUSec"]) != utc_day:
+    if triggered != utc_day:
         raise RuntimeError("MKD daily timer has not triggered for the current UTC day")
     latest = _latest_daily_report(evidence_dir, utc_day)
     if latest is None:
@@ -119,11 +125,22 @@ def _require_same_day_mkd_success(*, evidence_dir, timer_unit, service_unit, now
             "success": True}
 
 
+def _verify_monday_read(connection, now):
+    database, observed, readonly = connection.execute(
+        "SELECT current_database(), transaction_timestamp(), "
+        "current_setting('transaction_read_only')").fetchone()
+    day = observed.astimezone(timezone.utc).date()
+    if (database != "market_data_hub" or readonly != "on" or day.weekday() != 0
+            or day != now.astimezone(timezone.utc).date()
+            or abs((observed - now).total_seconds()) > 60):
+        raise RuntimeError("current Monday MKD identity read required")
+
+
 def run_capture_cycle(*, group, dsn, snapshot_dir, evidence_dir, mkd_lock_path,
                       state_dir, timer_unit="mkd-daily-eod.timer",
                       service_unit="mkd-daily-eod.service", now=None,
                       runner=subprocess.run, connect=None):
-    """Require completed MKD collection, then capture via a read-only DB session."""
+    """Require scheduled EOD evidence, or current identity evidence on Monday."""
     now = now or datetime.now(timezone.utc)
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("MKD_DSN is required")
@@ -154,7 +171,7 @@ def run_capture_cycle(*, group, dsn, snapshot_dir, evidence_dir, mkd_lock_path,
                 raise RuntimeError("MKD collection is concurrent with universe capture") from None
             # Recheck after taking the shared lock to close the race with a new
             # exclusive MKD collection starting after the first status check.
-            _require_same_day_mkd_success(
+            mkd_report = _require_same_day_mkd_success(
                 evidence_dir=evidence_dir, timer_unit=timer_unit,
                 service_unit=service_unit, now=now, runner=runner)
             with connect(dsn, connect_timeout=5,
@@ -162,9 +179,15 @@ def run_capture_cycle(*, group, dsn, snapshot_dir, evidence_dir, mkd_lock_path,
                 connection.read_only = True
                 connection.isolation_level = IsolationLevel.REPEATABLE_READ
                 with connection.transaction():
+                    if mkd_report is None:
+                        # Bind the read to the database clock, not a supplied
+                        # historical date. Each MIC snapshot hashes the actual
+                        # active identifiers read in this same transaction.
+                        _verify_monday_read(connection, now)
                     result = capture_due_mics(
                         connection, group=group, snapshot_dir=snapshot_dir, now=now)
             return {**result, "mkd_report": mkd_report,
+                    "identity_only": mkd_report is None,
                     "execution_authorized": False}
 
 
