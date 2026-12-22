@@ -44,12 +44,22 @@ def quote_gap(primary, html, target, cutoff):
     days = sorted(table.rows)
     if any(not close_match(primary[k], table.rows[k]) for k in days if k in primary):
         raise ValueError("anchor mismatch")
-    if days[-1] == target == str(cutoff):
-        status = "AWAITING_RIGHT_ANCHORS"
-    else:
-        check_window(primary, table.rows, target)
-        status = "FOUR_ANCHORS"
-    return dict(status=status, candidate=table.rows[target], approved=False)
+    sessions = [str(s.day) for s in exchange_sessions(
+        "XETR", day - timedelta(days=14), day + timedelta(days=14))]
+    center = sessions.index(target)
+    window = sessions[center-2:center+3]
+    if len(window) != 5:
+        raise ValueError("incomplete exchange calendar")
+    available = [k for k in window if k <= str(cutoff)]
+    if not set(available).issubset(days) or any(
+            k != target and k not in primary for k in available):
+        raise ValueError("missing anchor")
+    missing = [k for k in window if k > str(cutoff)]
+    if not missing:
+        check_window(primary, {k: table.rows[k] for k in window}, target)
+    return dict(status="AWAITING_RIGHT_ANCHORS" if missing else "FOUR_ANCHORS",
+                anchors=[k for k in available if k != target], pending=missing,
+                candidate=table.rows[target], approved=False)
 
 
 def event_batch(folder, now):
