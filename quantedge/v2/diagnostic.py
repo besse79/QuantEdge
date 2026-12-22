@@ -110,3 +110,49 @@ def dividend_changes(first, second):
         result.append(dict(identity=identity, revisions=rows, common_multiplier=same,
                            adjustment_authorized=False, status="REQUIRE_ISSUER_AND_FX"))
     return result
+
+
+def reconcile_distributions(groups, terms):
+    """Explain vendor revisions without accepting implied rates as payment FX."""
+    rows = []
+    used = set()
+    for group in groups:
+        uid, symbol, mic, currency = group["identity"]
+        if currency != "EUR" or group["adjustment_authorized"] is not False:
+            raise ValueError("unapproved EUR observations required")
+        rates = set()
+        for item in group["revisions"]:
+            key = (symbol, mic, item["day"])
+            if key in used:
+                raise ValueError("duplicate observation")
+            used.add(key)
+            term = terms[key]
+            if (term["currency"] != "USD" or term["instrument_id"] != uid
+                    or not term["source"].startswith("https://")
+                    or term["kind"] not in ("dividend", "capital_repayment")):
+                raise ValueError("unmatched issuer terms")
+            amount, old, new = (Decimal(term[k]) for k in ("amount", "old_shares", "new_shares"))
+            if not all(x.is_finite() and x > 0 for x in (amount, old, new)):
+                raise ValueError("invalid terms")
+            basis = amount * old / new
+            pair = []
+            residuals = []
+            for name in ("before", "after"):
+                observed = Decimal(item[name])
+                if not observed.is_finite() or observed <= 0:
+                    raise ValueError("invalid observation")
+                rate = (observed / basis).quantize(Decimal("0.0001"))
+                # Compare in EUR to half a micro-unit, retaining the residual.
+                if abs(rate * basis - observed) > Decimal("0.0000005"):
+                    raise ValueError("unexplained conversion")
+                pair.append(str(rate))
+                residuals.append(str(observed - rate * basis))
+            rates.add(tuple(pair))
+            rows.append(dict(symbol=symbol, mic=mic, day=item["day"], terms=term,
+                             residual_eur=residuals, implied_eur_per_usd=pair, payment_fx_verified=False,
+                             paper_eligible=False, adjustment_authorized=False))
+        if len(rates) != 1 or len(group["revisions"]) < 2:
+            raise ValueError("inconsistent conversions")
+    if not used or used != set(terms):
+        raise ValueError("terms partition")
+    return rows

@@ -31,3 +31,19 @@ class DiagnosticTests(unittest.TestCase):
             self.assertEqual(quote_gap({}, "", day, date(2026, 1, 1))["status"], "SOURCE_CLOSED")
             with self.assertRaises(ValueError):
                 quote_gap({day: {}}, "", day, date(2026, 1, 1))
+
+    def test_implied_rates_are_not_payment_rates(self):
+        from quantedge.v2.diagnostic import reconcile_distributions
+        revisions = [dict(day=d, before="0.45", after="0.46") for d in ("2026-01-02", "2026-02-02")]
+        groups = [dict(identity=("id", "X", "XAMS", "EUR"),
+                       adjustment_authorized=False, revisions=revisions)]
+        terms = {("X", "XAMS", r["day"]): dict(currency="USD", amount="0.25",
+                 old_shares="2", new_shares="1", kind="capital_repayment",
+                 instrument_id="id", source="https://issuer.example") for r in revisions}
+        result = reconcile_distributions(groups, terms)
+        self.assertEqual(result[0]["implied_eur_per_usd"], ["0.9000", "0.9200"])
+        self.assertFalse(result[0]["payment_fx_verified"])
+        self.assertFalse(result[0]["paper_eligible"])
+        revisions[1]["after"] = "0.47"
+        with self.assertRaises(ValueError):
+            reconcile_distributions(groups, terms)
