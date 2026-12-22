@@ -11,7 +11,7 @@ class MondayTests(unittest.TestCase):
     def check(self, now, trigger, state="failed"):
         with patch.object(capture, "_systemd_properties", side_effect=[
             {"LastTriggerUSec": trigger}, {"Result": "exit-code", "ActiveState": state}
-        ]), patch.object(capture, "_latest_daily_report", side_effect=AssertionError):
+        ]), patch.object(capture, "_latest_daily_report", return_value=None):
             return capture._require_same_day_mkd_success(
                 now=now, timer_unit="timer", service_unit="service", evidence_dir="unused")
 
@@ -32,10 +32,31 @@ class MondayTests(unittest.TestCase):
     def test_database_clock_and_read_only_enforced(self):
         db = Mock()
         db.execute.return_value.fetchone.return_value = ("market_data_hub", self.monday, "on")
-        capture._verify_monday_read(db, self.monday)
+        capture._verify_identity_read(db, self.monday)
         for name, delta, mode in [("other", 0, "on"), ("market_data_hub", 0, "off"),
                                   ("market_data_hub", 61, "on"), ("market_data_hub", -604800, "on")]:
             db.execute.return_value.fetchone.return_value = (
                 name, self.monday + timedelta(seconds=delta), mode)
             with self.assertRaises(RuntimeError):
-                capture._verify_monday_read(db, self.monday)
+                capture._verify_identity_read(db, self.monday)
+
+    def test_completed_price_failure_is_identity_only(self):
+        now = self.monday + timedelta(days=1)
+        error = dict(symbol="EXSA.DE", type="IncompleteYahooCandle")
+        report = dict(expected=828, processed=828, failed=["EXSA.DE"], errors=[error],
+                      end_exclusive="2026-12-22", dry_run=False, success=False)
+
+        def check(**changes):
+            with patch.object(capture, "_systemd_properties", side_effect=[
+                {"LastTriggerUSec": "2026-12-22"}, {"Result": "exit-code", "ActiveState": "failed"}
+            ]), patch.object(capture, "_latest_daily_report",
+                             return_value=(now, None, dict(report, **changes), None)):
+                return capture._require_same_day_mkd_success(
+                    now=now, timer_unit="timer", service_unit="service", evidence_dir="unused")
+
+        self.assertIsNone(check())
+        for change in (dict(processed=827), dict(dry_run=True), dict(errors=[]),
+                       dict(errors=[dict(error, type="DatabaseError")]), dict(success=True),
+                       dict(failed=["OTHER"]), dict(end_exclusive="2026-12-19")):
+            with self.assertRaises(RuntimeError):
+                check(**change)
