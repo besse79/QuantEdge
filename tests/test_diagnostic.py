@@ -47,3 +47,20 @@ class DiagnosticTests(unittest.TestCase):
         revisions[1]["after"] = "0.47"
         with self.assertRaises(ValueError):
             reconcile_distributions(groups, terms)
+
+    def test_partial_right_window_and_conflict(self):
+        from unittest.mock import patch
+        days = ["2026-12-17", "2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23"]
+        secondary = {k: dict(open=1, close=1, high=1, low=1, volume=10) for k in days}
+        primary = {k: v.copy() for k, v in secondary.items() if k != days[2]}
+        with patch("quantedge.v2.diagnostic.Table") as table:
+            table.return_value.rows = {k: secondary[k] for k in days[:4]}
+            result = quote_gap(primary, "", days[2], date(2026, 12, 22))
+            self.assertEqual(result["pending"], days[4:])
+            self.assertFalse(result["approved"])
+            table.return_value.rows = secondary
+            self.assertEqual(quote_gap(primary, "", days[2], date(2026, 12, 23))["status"],
+                             "FOUR_ANCHORS")
+            primary[days[-1]]["volume"] += 1
+            with self.assertRaises(ValueError):
+                quote_gap(primary, "", days[2], date(2026, 12, 23))
