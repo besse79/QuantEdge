@@ -6,6 +6,7 @@ from pathlib import Path
 import psycopg
 from quantedge.v2.membership import approved_manifest
 from quantedge.v2.review import readiness, review
+from quantedge.v2.venue_review import inspect_venues
 from quantedge.paper_authorization import require_observed_paper_configuration
 from quantedge.paper_benchmark import load_benchmark_policy
 from quantedge.universe import verify_membership, verify_current_membership
@@ -29,7 +30,7 @@ def inspect_manifest(path, now, db):
 def check():
     now = datetime.now(timezone.utc)
     cfg = require_observed_paper_configuration()
-    load_benchmark_policy(cfg['benchmark_policy_file'], as_of=now)
+    policy = load_benchmark_policy(cfg['benchmark_policy_file'], as_of=now)
     root = os.environ.get('MKD_APPROVED_MANIFEST_DIR') or os.environ['QE_APPROVED_MANIFEST_DIR']
     if not Path(root).is_absolute() or not Path(root).is_dir():
         raise ValueError('invalid approved manifest directory')
@@ -46,13 +47,12 @@ def check():
             blockers.append('MISSING_ACTION_HISTORY')
         elif not db.execute('SELECT EXISTS(SELECT 1 FROM public.corporate_actions WHERE published_at<=ingested_at AND ingested_at<=now() AND ex_date IS NOT NULL AND instrument_id IS NOT NULL)').fetchone()[0]:
             blockers.append('EMPTY_ACTION_HISTORY')
-    # This deployment carries a diagnostic, not an independent authorization.
-    # A nonempty event relation alone is not evidence of full coverage.
-    folder = Path(__file__).resolve().parents[1] / "admission-v2"
-    evidence = review(folder)
+        folder = Path(__file__).resolve().parents[1] / "admission-v2"
+        evidence = review(folder, details=True)
+        benchmarks = inspect_venues(db, policy, evidence, now)
     blockers.extend(readiness(evidence))
     print(json.dumps(dict(checked_at=now.isoformat(), reviewed_session=evidence["as_of"],
-                          report_sha256=evidence["report_sha256"], blockers=sorted(set(blockers)),
+                          report_sha256=evidence["report_sha256"], benchmarks=benchmarks, blockers=sorted(set(blockers)),
                           execution_authorized=False)))
     return 1 if blockers else 0
 
