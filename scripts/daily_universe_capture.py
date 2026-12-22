@@ -112,35 +112,52 @@ def _require_same_day_mkd_success(*, evidence_dir, timer_unit, service_unit, now
     if (utc_day.weekday() == 0 and triggered == utc_day - timedelta(days=2)
             and service["ActiveState"] in ("inactive", "failed")):
         return None
-    if service["ActiveState"] == "failed" or service["Result"] != "success":
-        raise RuntimeError("MKD daily collection has not succeeded")
     if triggered != utc_day:
         raise RuntimeError("MKD daily timer has not triggered for the current UTC day")
     latest = _latest_daily_report(evidence_dir, utc_day)
     if latest is None:
         raise RuntimeError("same-day MKD daily report is missing")
     stamp, _path, report, _digest = latest
+    if service == {"ActiveState": "failed", "Result": "exit-code"}:
+        # A completed enumeration with only incomplete candles is evidence
+        # of a price failure. Never pass it to consumers as a valid report.
+        failed, errors = report.get("failed"), report.get("errors")
+        expected = report.get("expected")
+        if (13 <= stamp.hour and stamp <= now
+                and report.get("end_exclusive") == utc_day.isoformat()
+                and report.get("dry_run") is False and report.get("success") is False
+                and type(expected) is int and expected > 0
+                and type(report.get("processed")) is int and report["processed"] == expected
+                and isinstance(failed, list) and 0 < len(failed) < expected
+                and all(isinstance(symbol, str) and symbol for symbol in failed)
+                and isinstance(errors, list) and errors
+                and all(isinstance(e, dict) and e.get("type") == "IncompleteYahooCandle"
+                        and e.get("symbol") in failed for e in errors)
+                and {e["symbol"] for e in errors} == set(failed)):
+            return None
+    if service["ActiveState"] != "inactive" or service["Result"] != "success":
+        raise RuntimeError("MKD daily collection has not succeeded")
     validate_mkd_report(report, utc_day=utc_day, stamp=stamp)
     return {"utc_day": utc_day.isoformat(), "generated_at": stamp.isoformat(),
             "success": True}
 
 
-def _verify_monday_read(connection, now):
+def _verify_identity_read(connection, now):
     database, observed, readonly = connection.execute(
         "SELECT current_database(), transaction_timestamp(), "
         "current_setting('transaction_read_only')").fetchone()
     day = observed.astimezone(timezone.utc).date()
-    if (database != "market_data_hub" or readonly != "on" or day.weekday() != 0
+    if (database != "market_data_hub" or readonly != "on" or observed.tzinfo is None
             or day != now.astimezone(timezone.utc).date()
             or abs((observed - now).total_seconds()) > 60):
-        raise RuntimeError("current Monday MKD identity read required")
+        raise RuntimeError("current MKD identity read required")
 
 
 def run_capture_cycle(*, group, dsn, snapshot_dir, evidence_dir, mkd_lock_path,
                       state_dir, timer_unit="mkd-daily-eod.timer",
                       service_unit="mkd-daily-eod.service", now=None,
                       runner=subprocess.run, connect=None):
-    """Require scheduled EOD evidence, or current identity evidence on Monday."""
+    """Require scheduled EOD evidence, or current identity evidence under the shared lock."""
     now = now or datetime.now(timezone.utc)
     if not isinstance(dsn, str) or not dsn.strip():
         raise ValueError("MKD_DSN is required")
@@ -157,7 +174,7 @@ def run_capture_cycle(*, group, dsn, snapshot_dir, evidence_dir, mkd_lock_path,
             fcntl.flock(run_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("another QuantEdge universe capture owns the lock") from None
-        mkd_report = _require_same_day_mkd_success(
+        _require_same_day_mkd_success(
             evidence_dir=evidence_dir, timer_unit=timer_unit,
             service_unit=service_unit, now=now, runner=runner)
         try:
@@ -183,7 +200,7 @@ def run_capture_cycle(*, group, dsn, snapshot_dir, evidence_dir, mkd_lock_path,
                         # Bind the read to the database clock, not a supplied
                         # historical date. Each MIC snapshot hashes the actual
                         # active identifiers read in this same transaction.
-                        _verify_monday_read(connection, now)
+                        _verify_identity_read(connection, now)
                     result = capture_due_mics(
                         connection, group=group, snapshot_dir=snapshot_dir, now=now)
             return {**result, "mkd_report": mkd_report,
