@@ -21,11 +21,12 @@ def request(row, reference):
     evidence = {k: row[k] for k in ("id", "symbol", "mic", "currency", "start", "as_of",
                                     "receipt", "seen", "daily_digest", "daily_seen",
                                     "daily_status", "event_candidates", "present",
-                                    "missing_after_listing", "warmup", "data", "bars_sha256")}
+                                    "missing_after_listing", "warmup", "data", "bars_sha256", "zero_volume_days")}
     evidence["reference"] = reference
     state = ("WAIT_HISTORY" if row["warmup"] else
              "REPAIR_PRICE" if row["present"] != 253 or row["missing_after_listing"]
-             or "MISSING_OR_DUPLICATE" in row["data"] else "NEEDS_INDEPENDENT_REVIEW")
+             or "MISSING_OR_DUPLICATE" in row["data"] else
+             "REVIEW_ACTIVITY" if row["zero_volume_days"] else "NEEDS_INDEPENDENT_REVIEW")
     return dict(key=fingerprint(evidence), evidence=evidence, state=state,
                 execution_authorized=False)
 
@@ -38,7 +39,7 @@ def assess_window(item, bars, events, documents, decision, *, lookup):
     e = item["evidence"]
     if item["key"] != fingerprint(e) or item["execution_authorized"] is not False:
         raise ValueError("changed intake")
-    if item["state"] != "NEEDS_INDEPENDENT_REVIEW" or e["warmup"] or e["missing_after_listing"] or "MISSING_OR_DUPLICATE" in e["data"]:
+    if item["state"] != "NEEDS_INDEPENDENT_REVIEW" or e["zero_volume_days"] or e["warmup"] or e["missing_after_listing"] or "MISSING_OR_DUPLICATE" in e["data"]:
         raise ValueError("incomplete intake")
     now = clock(decision)
     grant = lookup(item["key"])
@@ -72,6 +73,8 @@ def assess_window(item, bars, events, documents, decision, *, lookup):
     elif provider!="yahoo":
         raise ValueError("unknown provider")
     for bar in bars:
+        if bar["volume"] <= 0:
+            raise ValueError("unresolved activity")
         if bar.get("provider") != provider or sources.get(bar["digest"]) != bar["seen"] or bar["symbol"] != e["symbol"]:
             raise ValueError("bar provenance")
     member = {k: e[k] for k in ("id", "symbol", "mic", "currency")}

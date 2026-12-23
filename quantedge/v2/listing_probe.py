@@ -77,6 +77,8 @@ def stage(row, search, chart, daily, earliest, decision, sessions):
     if summary["execution_authorized"] is not False or summary["upper"] is not None:
         raise ValueError("unexpected eligibility")
     result["window"] = {k:summary[k] for k in ("as_of","start","bars_sha256","present","warmup",
-                                              "daily_status","missing_after_listing","daily_digest")}
+                                              "daily_status","missing_after_listing","daily_digest","zero_volume_days")}
     result["window"]["blockers"] = sorted(set(summary["data"]) | {"IDENTITY","SECTOR_UNKNOWN"})
+    if summary["zero_volume_days"]:
+        result["window"]["blockers"].append("REVIEW_ACTIVITY")
     return result

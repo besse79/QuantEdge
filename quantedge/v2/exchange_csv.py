@@ -99,7 +99,7 @@ def review_request(listing, receipt, raw, start, end, decision, prior):
     row=dict(identity, start=days[0],as_of=end,execution_authorized=False,upper=None,
              daily_status="NO_DAILY_RECEIPT",daily_digest=None,daily_seen=None,
              data=["ADJUSTMENT_UNRESOLVED","EVENT_COVERAGE_UNPROVEN","SOURCE_NOT_APPROVED"],
-             warmup=0,missing_after_listing=[],present=len(bars),receipt=receipt["digest"],
+             warmup=0,zero_volume_days=[],missing_after_listing=[],present=len(bars),receipt=receipt["digest"],
              seen=receipt["observed_at"],bars_sha256=fingerprint(bars),event_candidates=None)
     item=request(row,fingerprint(dict(source=receipt,listing=listing,prior=prior)))
     item["evidence"].update(source="euronext",isin=listing["isin"])
