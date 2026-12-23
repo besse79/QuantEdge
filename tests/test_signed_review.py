@@ -54,3 +54,8 @@ class SignedReview(unittest.TestCase):
         self.doc["scope"] = "paper"
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_scope_is_not_interchangeable(self):
+        self.doc["scope"]="QuantEdge.settlements.v1"
+        with self.assertRaises(ValueError):
+            self.verify()
