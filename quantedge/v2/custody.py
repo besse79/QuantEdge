@@ -60,8 +60,19 @@ def assess_window(item, bars, events, documents, decision, *, lookup):
     sources = {e["receipt"]: e["seen"]}
     if e["daily_status"] == "FULL_DAILY_BAR":
         sources[e["daily_digest"]] = e["daily_seen"]
+    provider=e.get("source","yahoo")
+    if provider=="euronext":
+        from .prospective import valid_isin
+        if (not valid_isin(e["isin"]) or e["currency"]!="EUR"
+                or e["mic"] not in ("XAMS","XPAR","XBRU","XLIS")
+                or e["daily_digest"] is not None or certificate["basis"]!="raw"
+                or certificate["source"]!="euronext" or certificate["isin"]!=e["isin"]
+                or certificate["conflicts_reviewed"] is not True):
+            raise ValueError("exchange review")
+    elif provider!="yahoo":
+        raise ValueError("unknown provider")
     for bar in bars:
-        if bar.get("provider") != "yahoo" or sources.get(bar["digest"]) != bar["seen"] or bar["symbol"] != e["symbol"]:
+        if bar.get("provider") != provider or sources.get(bar["digest"]) != bar["seen"] or bar["symbol"] != e["symbol"]:
             raise ValueError("bar provenance")
     member = {k: e[k] for k in ("id", "symbol", "mic", "currency")}
     result, adjusted, _ = prepare(bars, member, events, decision,
