@@ -49,3 +49,10 @@ class Intake(unittest.TestCase):
         self.meta["exchangeName"] = "NMS"
         with self.assertRaises(ValueError):
             self.inspect(253)
+
+    def test_inactive_observations_retained_for_review(self):
+        raw,digest,seen=self.packet(253,volume=0)
+        row=inspect_chart(raw,digest,self.member,seen,self.at,self.sessions)
+        self.assertEqual(row["present"],253)
+        self.assertEqual(len(row["zero_volume_days"]),253)
+        self.assertIsNone(row["upper"])

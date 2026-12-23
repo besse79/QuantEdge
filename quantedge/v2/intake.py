@@ -105,6 +105,7 @@ def inspect_chart(raw, digest, member, seen, decision, sessions, daily=None):
             if days[0] <= event_day <= days[-1]:
                 counts[kind] += 1
     result = assess(member, days, bars, decision, Proof(identity=True, calendar=True))
+    result["zero_volume_days"] = [b["day"] for b in bars if b["volume"] == 0]
     result.update(bars_sha256=fingerprint(bars), as_of=days[-1], start=days[0], receipt=digest, seen=seen,
                   first_trade_hint=start, warmup=len(before), present=len(bars),
                   missing_after_listing=sorted(set(missing)-set(before)), invalid=rejected,

@@ -14,7 +14,7 @@ class Custody(unittest.TestCase):
         seen = '2026-12-22T02:00:00Z'
         self.bars = [dict(member, day=d, open=10, low=9, high=12, close=11, volume=10,
                           provider="yahoo", digest="a"*64, seen=seen) for d in dates]
-        self.row = dict(member, bars_sha256=fingerprint(self.bars), receipt="a"*64, seen=seen, start=dates[0], as_of=dates[-1],
+        self.row = dict(member, zero_volume_days=[], bars_sha256=fingerprint(self.bars), receipt="a"*64, seen=seen, start=dates[0], as_of=dates[-1],
                         daily_digest=None, daily_seen=None, daily_status="NO_DAILY_RECEIPT",
                         upper=None, data=[], present=253, warmup=0, event_candidates={},
                         missing_after_listing=[], execution_authorized=False)
@@ -58,3 +58,14 @@ class Custody(unittest.TestCase):
         self.bars[5]["close"] = 10
         with self.assertRaises(ValueError):
             self.check(dict(self.grant, bars_sha256=fingerprint(self.bars)))
+
+    def test_inactive_session_blocks_even_if_unreported(self):
+        self.bars[5]["volume"]=0
+        self.row["bars_sha256"]=fingerprint(self.bars)
+        self.item=request(self.row,"b"*64)
+        with self.assertRaises(ValueError):
+            self.check(dict(self.grant,key=self.item["key"],bars_sha256=self.row["bars_sha256"]))
+        self.item=request(dict(self.row,zero_volume_days=[self.bars[5]["day"]]),"b"*64)
+        self.assertEqual(self.item["state"],"REVIEW_ACTIVITY")
+        with self.assertRaises(ValueError):
+            self.check(None)
