@@ -21,7 +21,7 @@ def request(row, reference):
     evidence = {k: row[k] for k in ("id", "symbol", "mic", "currency", "start", "as_of",
                                     "receipt", "seen", "daily_digest", "daily_seen",
                                     "daily_status", "event_candidates", "present",
-                                    "missing_after_listing", "warmup", "data")}
+                                    "missing_after_listing", "warmup", "data", "bars_sha256")}
     evidence["reference"] = reference
     state = ("WAIT_HISTORY" if row["warmup"] else
              "REPAIR_PRICE" if row["present"] != 253 or row["missing_after_listing"]
@@ -47,7 +47,8 @@ def assess_window(item, bars, events, documents, decision, *, lookup):
     if (grant["producer"].strip().casefold() == grant["reviewer"].strip().casefold()
             or not grant["producer"].strip() or not grant["reviewer"].strip()
             or grant["revoked"] is not False or grant["approved"] is not True
-            or grant["key"] != item["key"] or grant["bars_sha256"] != fingerprint(bars)
+            or grant["key"] != item["key"] or grant["bars_sha256"] != e["bars_sha256"]
+            or e["bars_sha256"] != fingerprint(bars)
             or not clock(grant["approved_at"]) <= now < clock(grant["expires_at"])):
         raise ValueError("invalid review grant")
     certificate = grant["certificate"]

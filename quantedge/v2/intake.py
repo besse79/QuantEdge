@@ -6,6 +6,7 @@ import json
 from zoneinfo import ZoneInfo
 
 from .admission import Proof, assess, clock, evaluate, validate
+from .custody import fingerprint
 
 
 VENUES = dict(XNYS="NYQ", XNAS="NMS", XPAR="PAR", XAMS="AMS", XBRU="BRU",
@@ -104,7 +105,7 @@ def inspect_chart(raw, digest, member, seen, decision, sessions, daily=None):
             if days[0] <= event_day <= days[-1]:
                 counts[kind] += 1
     result = assess(member, days, bars, decision, Proof(identity=True, calendar=True))
-    result.update(as_of=days[-1], start=days[0], receipt=digest, seen=seen,
+    result.update(bars_sha256=fingerprint(bars), as_of=days[-1], start=days[0], receipt=digest, seen=seen,
                   first_trade_hint=start, warmup=len(before), present=len(bars),
                   missing_after_listing=sorted(set(missing)-set(before)), invalid=rejected,
                   daily_status=daily_status, daily_digest=daily[1] if daily else None,

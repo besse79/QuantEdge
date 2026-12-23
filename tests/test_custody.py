@@ -14,7 +14,7 @@ class Custody(unittest.TestCase):
         seen = '2026-12-22T02:00:00Z'
         self.bars = [dict(member, day=d, open=10, low=9, high=12, close=11, volume=10,
                           provider="yahoo", digest="a"*64, seen=seen) for d in dates]
-        self.row = dict(member, receipt="a"*64, seen=seen, start=dates[0], as_of=dates[-1],
+        self.row = dict(member, bars_sha256=fingerprint(self.bars), receipt="a"*64, seen=seen, start=dates[0], as_of=dates[-1],
                         daily_digest=None, daily_seen=None, daily_status="NO_DAILY_RECEIPT",
                         upper=None, data=[], present=253, warmup=0, event_candidates={},
                         missing_after_listing=[], execution_authorized=False)
@@ -53,3 +53,8 @@ class Custody(unittest.TestCase):
         self.item["evidence"]["data"].append("MISSING_OR_DUPLICATE")
         with self.assertRaises(ValueError):
             assess_window(self.item,self.bars,[],{},self.at,lookup=lambda _: self.grant)
+
+    def test_external_review_cannot_replace_observations(self):
+        self.bars[5]["close"] = 10
+        with self.assertRaises(ValueError):
+            self.check(dict(self.grant, bars_sha256=fingerprint(self.bars)))
