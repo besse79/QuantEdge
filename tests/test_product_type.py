@@ -37,3 +37,10 @@ class Products(unittest.TestCase):
         self.assertEqual(self.check("Preferred Stock")["classification"],"TYPE_REVIEW")
         with self.assertRaises(ValueError):
             self.check("unclassified")
+
+    def test_long_form_certificate_labels_are_not_common_stock(self):
+        for kind in ("Equity certificates","Real estate certificates","Others"):
+            d=self.check(kind)
+            self.assertEqual(d["classification"],"TYPE_REVIEW")
+            self.assertEqual(d["product"],kind)
+            self.assertFalse(d["execution_authorized"] or d["identity_approved"])

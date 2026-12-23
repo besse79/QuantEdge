@@ -44,7 +44,8 @@ def classify(listing, receipt, raw, earliest, decision):
     if not normalized.startswith("Stock ") or normalized.count(marker)!=1:
         raise ValueError("unrecognized description")
     label,tail=normalized.split(marker)
-    known=("Common Stock","Rights / Subscriptions","Preferred Stock","Certificates")
+    known=("Common Stock","Rights / Subscriptions","Preferred Stock","Equity certificates",
+           "Real estate certificates","Certificates","Others")
     product=next((k for k in known if label.endswith(" "+k)),None)
     if not product and label.startswith(prefix):
         product=label[len(prefix):]
