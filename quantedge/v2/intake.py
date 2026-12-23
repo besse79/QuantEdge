@@ -63,7 +63,7 @@ def inspect_chart(raw, digest, member, seen, decision, sessions, daily=None):
         if calendar[day].closes_at > clock(seen):
             rejected[day] = "PREMATURE"
             continue
-        row = dict(member, day=day, seen=seen, digest=digest,
+        row = dict(member, provider="yahoo", day=day, seen=seen, digest=digest,
                    **{f: quotes[f][i] for f in fields})
         try:
             validate(row)
@@ -86,7 +86,7 @@ def inspect_chart(raw, digest, member, seen, decision, sessions, daily=None):
                 bars = [b for b in bars if b["day"] != day]
                 rejected[day] = daily_status = "QUOTE_CONFLICT"
             elif not any(b["day"] == day for b in bars):
-                bars.append(dict(member, day=day, **quote))
+                bars.append(dict(member, provider="yahoo", day=day, **quote))
                 daily_status = "FULL_DAILY_BAR"
             else:
                 daily_status = "MATCHED"

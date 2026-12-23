@@ -35,6 +35,7 @@ class Intake(unittest.TestCase):
     def test_complete_is_not_approval(self):
         row = self.inspect(253, self.packet(1))
         self.assertEqual(row["present"], 253)
+        self.assertNotIn("NO_PROVENANCE", row["data"])
         self.assertIn("EVENT_COVERAGE_UNPROVEN", row["data"])
         self.assertFalse(partition(["x"], [row])["execution_authorized"])
 
