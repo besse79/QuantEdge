@@ -18,7 +18,7 @@ def reject(value):
     raise ValueError("invalid number")
 
 
-def verified_lookup(payload, signature, decision, *, operator):
+def verified_lookup(payload, signature, decision, *, operator, scope="QuantEdge.individual.research.v1"):
     """The operator pins the current whole batch and its signer outside the intake.
 
     Rebuild at every decision. No key discovery, local signing or persistent cache.
@@ -42,7 +42,9 @@ def verified_lookup(payload, signature, decision, *, operator):
         if proc.returncode:
             raise ValueError("signature rejected")
     doc = json.loads(payload.decode("utf8"), object_pairs_hook=unique, parse_constant=reject)
-    if (doc["scope"] != "QuantEdge.individual.research.v1" or not isinstance(doc["grants"], list)
+    if (scope not in ("QuantEdge.individual.research.v1","QuantEdge.settlements.v1")
+            or operator.get("scope","QuantEdge.individual.research.v1") != scope
+            or doc["scope"] != scope or not isinstance(doc["grants"], list)
             or not clock(doc["issued"]) <= clock(operator["as_of"])):
         raise ValueError("invalid scope or date")
     grants = {}
