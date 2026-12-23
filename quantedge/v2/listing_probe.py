@@ -7,12 +7,8 @@ from .admission import clock
 from .custody import fingerprint
 
 
-def valid_isin(code):
-    if not re.fullmatch("[A-Z]{2}[A-Z0-9]{9}[0-9]",code):
-        return False
-    digits = "".join(str(int(c,36)) for c in code)
-    total = sum(sum(map(int,str(int(n)*(1+i%2)))) for i,n in enumerate(reversed(digits)))
-    return total%10 == 0
+from .prospective import valid_isin, name
+from .intake import inspect_chart
 
 
 def read(meta, raw, expected, isin, earliest, decision):
@@ -49,9 +45,38 @@ def examine(row, search, chart, earliest, decision):
                     exchangeTimezoneName=zones[mic])
     if any(meta.get(k) != v for k,v in expected.items()):
         blockers.append("CHART_MISMATCH")
+    if not name(row["issuer"]) or name(row["issuer"]) != name(meta.get("longName")):
+        short = re.sub(r"\s+(?:S\.?A|N\.?V|PLC)\.?$", "", str(meta.get("longName") or "").upper())
+        blockers.append("LEGAL_SUFFIX_REVIEW" if name(short) and name(short) == name(row["issuer"])
+                        else "DIRECTORY_NAME_REVIEW")
     if len(entry.get("timestamp") or []) < 253:
         blockers.append("SHORT_FEED")
     return dict(isin=isin,symbol=symbol,mic=mic,issuer=row["issuer"],provider_name=meta.get("longName"),
                 digest=fingerprint([row,search[0],chart[0]]),blockers=blockers,
                 state="INVESTIGATE" if blockers else "REVIEW_IDENTITY",
                 identity_approved=False,execution_authorized=False)
+
+
+def stage(row, search, chart, daily, earliest, decision, sessions):
+    """The directory key is strictly local. No instrument_id or investable scores."""
+    result = examine(row, search, chart, earliest, decision)
+    if "CHART_MISMATCH" in result["blockers"]:
+        return result
+    key = row["isin"]+"@"+row["mic"]
+    member = dict(id=key, symbol=row["symbol"], mic=row["mic"], currency="EUR", sector=None)
+    meta, raw = chart
+    extra = None
+    if daily is not None:
+        receipt, body = daily
+        if (receipt["mic"] != member["mic"] or receipt["symbol"] != member["symbol"]
+                or receipt["isin"] != row["isin"] or receipt["execution_authorized"] is not False
+                or clock(receipt["observed_at"]) < clock(earliest)):
+            raise ValueError("unlinked session")
+        extra = body, receipt["digest"], receipt["observed_at"]
+    summary = inspect_chart(raw,meta["digest"],member,meta["observed_at"],decision,sessions,extra)
+    if summary["execution_authorized"] is not False or summary["upper"] is not None:
+        raise ValueError("unexpected eligibility")
+    result["window"] = {k:summary[k] for k in ("as_of","start","bars_sha256","present","warmup",
+                                              "daily_status","missing_after_listing","daily_digest")}
+    result["window"]["blockers"] = sorted(set(summary["data"]) | {"IDENTITY","SECTOR_UNKNOWN"})
+    return result
