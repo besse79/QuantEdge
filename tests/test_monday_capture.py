@@ -55,6 +55,12 @@ class MondayTests(unittest.TestCase):
                     now=now, timer_unit="timer", service_unit="service", evidence_dir="unused")
 
         self.assertIsNone(check())
+        gap = dict(error, type="IncompleteYahooHistory", mic="XETR", currency="EUR",
+                   missing_sessions=["2026-12-18"], saved=dict(created=1, unchanged=0, revised=0))
+        self.assertIsNone(check(start="2026-12-18", errors=[gap]))
+        for days in ([], ["2026-12-19"], ["2026-12-18"] * 2, ["2026-12-18", "2026-12-21"]):
+            with self.assertRaises(RuntimeError):
+                check(start="2026-12-18", errors=[dict(gap, missing_sessions=days)])
         for change in (dict(processed=827), dict(dry_run=True), dict(errors=[]),
                        dict(errors=[dict(error, type="DatabaseError")]), dict(success=True),
                        dict(failed=["OTHER"]), dict(end_exclusive="2026-12-19")):
