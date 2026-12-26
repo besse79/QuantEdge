@@ -29,3 +29,24 @@ class Quotes(unittest.TestCase):
     def test_no_override_valid_bar(self):
         with self.assertRaises(ValueError):
             compare(self.rows,self.bar,self.html,self.days)
+
+
+class Encoding(unittest.TestCase):
+    def test_exact_image_and_unrelated_trade(self):
+        from quantedge.v2.quote_review import explain_export
+        a = dict(open=257.79998779296875, high=300, low=220, close=240, volume=16777216)
+        b = dict(a, open="257.80", high="301", volume=16777217)
+        r = explain_export(a, b)
+        self.assertEqual(r["binary32_compatible"], ["open"])
+        self.assertEqual(set(r["unexplained"]), {"high","volume"})
+        self.assertEqual(set(r["flagged"]), {"open","high","volume"})
+        self.assertFalse(r["qualified"] or r["execution_authorized"])
+        self.assertEqual(b["open"], "257.80")
+
+    def test_midpoint_neighbor_and_double(self):
+        from quantedge.v2.quote_review import explain_export
+        a = dict(open=512.0, high=520, low=510, close=511, volume=1)
+        for value in ("512.000030517578125", "512.000031", "511.99998"):
+            self.assertEqual(explain_export(a, dict(a, open=value))["unexplained"], ["open"])
+        self.assertEqual(explain_export(dict(a,open=512.0000000001),
+                                        dict(a,open="512.00002"))["unexplained"], ["open"])
