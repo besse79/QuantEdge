@@ -38,3 +38,39 @@ def compare(primary, daily, html, calendar):
                 disagreement=differences(daily,target),day=calendar[-1],
                 identity_approved=False,execution_authorized=False,
                 status="CONFLICT", substituted=False)
+
+
+def explain_export(yahoo, exchange):
+    """Diagnose the existing flags without clearing a single discrepancy.
+
+    A binary32 image proves numerical compatibility only. Multiple exchange
+    values can have the same image. Never infer the original trade from it.
+    """
+    from struct import pack, unpack
+
+    flagged = differences(yahoo, exchange)
+    encoding = []
+    for field in flagged:
+        if field == "volume":
+            continue
+        value = Decimal(str(exchange[field]))
+        # Require an exact binary32 observation and prove the nearest image
+        # against both adjacent midpoints. Leave ties for manual review.
+        observed = yahoo[field]
+        if type(observed) is not float or not 0 < observed < 3.4028234663852886e38:
+            continue
+        bits = unpack(">I", pack(">f", observed))[0]
+        if not bits or bits >= 0x7f7fffff:
+            continue
+        def exact(index):
+            return Decimal.from_float(unpack(">f", pack(">I", index))[0])
+        center = exact(bits)
+        if center != Decimal.from_float(observed):
+            continue
+        from fractions import Fraction
+        delta = 2 * (Fraction(value) - Fraction(center))
+        if Fraction(exact(bits-1)) - Fraction(center) < delta < Fraction(exact(bits+1)) - Fraction(center):
+            encoding.append(field)
+    return dict(flagged=flagged, binary32_compatible=encoding,
+                unexplained=[f for f in flagged if f not in encoding],
+                qualified=False, execution_authorized=False)
