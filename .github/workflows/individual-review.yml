@@ -1,0 +1,18 @@
+name: QE individual review WSL
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: [self-hosted, trading-factory, quantedge, wsl]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -eu
+          python3 -m venv .venv
+          .venv/bin/python -m pip install -r requirements.txt
+          PYTHONPATH=tests .venv/bin/python -m unittest test_individual_batch test_custody test_signed_review test_v2_actions
