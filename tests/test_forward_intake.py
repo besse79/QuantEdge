@@ -2,7 +2,7 @@ import unittest
 from datetime import date, datetime, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from quantedge.v2.forward import observation, publish
+from quantedge.v2.receipt_pipeline import observation, publish
 
 
 class Forward(unittest.TestCase):

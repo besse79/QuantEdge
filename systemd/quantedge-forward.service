@@ -3,7 +3,7 @@ Description=QuantEdge isolated prospective observations
 [Service]
 Type=oneshot
 EnvironmentFile=%h/.config/quantedge-forward.env
-ExecStart=/usr/bin/env ${FORWARD_PYTHON} -B -m quantedge.v2.forward ${ROSTER} ${ROSTER_SHA256} ${RECEIPTS} ${OUTPUT} ${ARCHIVE}
+ExecStart=/usr/bin/env ${FORWARD_PYTHON} -B -m quantedge.v2.receipt_pipeline ${ROSTER} ${ROSTER_SHA256} ${RECEIPTS} ${OUTPUT} ${ARCHIVE}
 UMask=0077
 NoNewPrivileges=true
 PrivateNetwork=true
