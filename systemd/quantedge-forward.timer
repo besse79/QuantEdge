@@ -1,0 +1,7 @@
+[Unit]
+Description=Review daily QE receipts without trading
+[Timer]
+OnCalendar=Tue..Sat *-*-* 17:45:00 Europe/Paris
+Persistent=true
+[Install]
+WantedBy=timers.target
