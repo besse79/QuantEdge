@@ -11,7 +11,7 @@ import json
 import os
 import re
 import subprocess
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from psycopg import IsolationLevel
 
@@ -99,6 +99,30 @@ def capture_due_mics(connection, *, group, snapshot_dir, now=None,
             "real_orders": 0}
 
 
+def _price_only(error, report, today):
+    if error.get("type") == "IncompleteYahooCandle":
+        return True
+    if error.get("type") != "IncompleteYahooHistory":
+        return False
+    # Require the structured gap receipt. Never infer gaps from free text.
+    saved = error.get("saved")
+    gaps = error.get("missing_sessions")
+    if (not isinstance(saved, dict) or set(saved) != {"created", "unchanged", "revised"}
+            or any(type(n) is not int or n < 0 for n in saved.values())
+            or not isinstance(gaps, list) or not gaps or not all(isinstance(d, str) for d in gaps)
+            or sorted(set(gaps)) != gaps or error.get("currency") not in ("EUR", "USD")):
+        return False
+    try:
+        start = date.fromisoformat(report["start"])
+        if not today - timedelta(days=7) <= start < today:
+            return False
+        expected = {str(s.day) for s in exchange_sessions(error["mic"], start, today)
+                    if s.day < today}
+        return set(gaps) < expected and sum(saved.values()) == len(expected) - len(gaps)
+    except (KeyError, ValueError, TypeError):
+        return False
+
+
 def _require_same_day_mkd_success(*, evidence_dir, timer_unit, service_unit, now,
                                   runner=subprocess.run):
     utc_day = now.astimezone(timezone.utc).date()
@@ -131,7 +155,7 @@ def _require_same_day_mkd_success(*, evidence_dir, timer_unit, service_unit, now
                 and isinstance(failed, list) and 0 < len(failed) < expected
                 and all(isinstance(symbol, str) and symbol for symbol in failed)
                 and isinstance(errors, list) and errors
-                and all(isinstance(e, dict) and e.get("type") == "IncompleteYahooCandle"
+                and all(isinstance(e, dict) and _price_only(e, report, utc_day)
                         and e.get("symbol") in failed for e in errors)
                 and {e["symbol"] for e in errors} == set(failed)):
             return None
