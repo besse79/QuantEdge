@@ -19,6 +19,15 @@ def parse_sessions(path):
                     datetime.fromisoformat(r["closes_at"])) for r in rows]
 
 def main():
+    import sys
+    args = sys.argv[1:]
+    if args == ["--private-v13"]:
+        from .research_v13 import scan
+        try:
+            print(json.dumps(scan(json.load(sys.stdin)), allow_nan=False, sort_keys=True))
+        except (ValueError, KeyError, TypeError, ArithmeticError, IndexError) as error:
+            sys.exit(f"Invalid research panel: {error}")
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instrument-id", required=True)
     parser.add_argument("--provider", required=True)
