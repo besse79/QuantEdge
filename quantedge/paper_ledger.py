@@ -157,7 +157,7 @@ def snapshot(connection):
             staged = any(position_quality.values())
             cursor.execute("""
                 SELECT event_id,instrument_id,side,quantity,executed_at,
-                       quality_status,simulation_warning
+                       quality_status,simulation_warning,price,fee,slippage_bps
                 FROM qe_paper_trade
                 ORDER BY executed_at DESC,event_id DESC LIMIT 50
             """)
@@ -165,10 +165,11 @@ def snapshot(connection):
                 {"event_id": str(event_id), "instrument_id": str(instrument),
                  "side": side, "quantity": public_qty(quantity),
                  "executed_at": executed_at.isoformat(),
+                 "price_eur": str(price), "fee_eur": str(fee), "slippage_bps": bps,
                  "quality_status": quality_status,
                  "simulation_warning": warning}
                 for (event_id, instrument, side, quantity, executed_at,
-                     quality_status, warning) in cursor.fetchall()
+                     quality_status, warning, price, fee, bps) in cursor.fetchall()
             ]
         else:
             recent_trades = []

@@ -3,12 +3,19 @@ import {useEffect,useState} from "react";
 
 const card={background:"#fff",border:"1px solid #dfe5ec",borderRadius:14,padding:20,boxShadow:"0 3px 14px #0f172a0a"};
 const label={display:"block",fontSize:12,color:"#64748b",marginBottom:6};
-const fmt=(x,n=2)=>Number.isFinite(Number(x))?(100*Number(x)).toFixed(n)+" %":"—";
+const fmt=(x,n=2)=>x!=null&&x!==""&&Number.isFinite(Number(x))?(100*Number(x)).toFixed(n)+" %":"—";
 
 export default function Scanner(){
  const [market,setMarket]=useState("XPAR"),[markets,setMarkets]=useState([]),[marketError,setMarketError]=useState(""),[report,setReport]=useState(null),[error,setError]=useState(""),[busy,setBusy]=useState(false),[scanMode,setScanMode]=useState("qualified"),[automatic,setAutomatic]=useState(null),[automaticError,setAutomaticError]=useState("");
  useEffect(()=>{fetch("/api/scan-markets",{cache:"no-store"}).then(async response=>{const body=await response.json();if(!response.ok||body.source!=="MarketDataHub"||body.scope!=="active_yahoo_equities_EUR_USD"||!Array.isArray(body.markets)||!body.markets.length)throw Error(body.detail||"Univers MKD indisponible");setMarkets(body.markets);setMarket(current=>body.markets.some(row=>row.mic===current)?current:body.markets[0].mic)}).catch(e=>setMarketError(e.message))},[]);
  useEffect(()=>{fetch("/api/scheduled-scan",{cache:"no-store"}).then(async response=>{const body=await response.json();if(!response.ok)throw Error(body.detail||"État automatique indisponible");setAutomatic(body)}).catch(e=>setAutomaticError(e.message))},[]);
+ const [ledger,setLedger]=useState(null);
+ useEffect(()=>{
+  fetch("/api/paper",{cache:"no-store",signal:AbortSignal.timeout(6000)})
+   .then(r=>r.ok?r.json():null)
+   .then(p=>{if(p?.currency==="EUR" && Array.isArray(p.positions) && Array.isArray(p.recent_trades))setLedger(p)})
+   .catch(()=>setLedger(null));
+ },[]);
  async function run(mode){setBusy(true);setScanMode(mode);setError("");setReport(null);try{
   const path=mode==="observed"?"/api/research-scan":"/api/scan";
   const response=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mic:market}),cache:"no-store"});
@@ -30,6 +37,13 @@ export default function Scanner(){
   {marketError&&<p role="alert" style={{color:"#991b1b"}}>Univers de marché indisponible : {marketError}. Les scans restent désactivés tant que l’univers actif MKD ne se charge pas.</p>}
   <section aria-label="Dernier scan automatique" style={{...card,marginTop:14,borderColor:automatic?.status==="success"?"#bbf7d0":"#dfe5ec",background:automatic?.status==="success"?"#f0fdf4":"#f8fafc"}}>
    <div style={{display:"flex",justifyContent:"space-between",gap:16,flexWrap:"wrap"}}><div><b>Dernier scan automatique</b><p style={{margin:"5px 0 0",color:"#64748b",fontSize:13}}>{automaticError?"État du scheduler indisponible":automatic?.status==="not_run"?"Aucun scan quotidien enregistré":automatic?`${automatic.status} · ${automatic.date_utc||"date inconnue"} UTC · ${automatic.mode}`:"Chargement de l’état…"}</p></div>{automatic?.finished_at&&<span style={{fontSize:12,color:"#64748b"}}>Terminé : {automatic.finished_at}</span>}</div>
+   <p>NO GO PAPER · recherche seule</p>
+   {automatic?.status==="running"&&<p>Début {automatic.started_at} · résultat N/D, reçu final absent. Activité en cours non confirmée.</p>}
+   {ledger?<details><summary>Registre · {ledger.cash??"N/D"} EUR disponibles · {ledger.positions.length} positions</summary>
+    {ledger.positions.map((p,i)=><p key={i}>{p.symbol??p.instrument_id} · {p.quantity} · {p.quality_status}</p>)}
+    {ledger.recent_trades.map((t,i)=><p key={i}>{t.executed_at} · {t.side} {t.quantity} × {t.symbol??t.instrument_id} à {t.price_eur??"N/D"} EUR · glissement {t.slippage_bps??"N/D"} pb · frais {t.fee_eur??"N/D"} EUR</p>)}
+    {!ledger.recent_trades.length&&<p>Aucune exécution récente enregistrée</p>}
+   </details>:<p>Registre N/D · réponse PAPER requise</p>}
    {automaticError&&<p role="alert" style={{margin:"8px 0 0",fontSize:13,color:"#991b1b"}}>{automaticError}</p>}
    {automatic?.status==="failed_closed"&&automatic.error&&<p role="alert" style={{margin:"8px 0 0",fontSize:13,color:"#991b1b"}}>{automatic.error}</p>}
    {automatic?.markets?.length>0&&<div style={{display:"flex",gap:8,flexWrap:"wrap",marginTop:10}}>{automatic.markets.map(row=><span key={row.mic} style={{padding:"6px 9px",borderRadius:7,background:"white",border:"1px solid #e2e8f0",fontSize:12}}><b>{row.mic}</b> · qualifié {row.ranked_count}/{row.unique_candidates} classés, {row.rejected_count} exclus{Object.entries(row.rejection_reasons||{}).map(([reason,count])=>` · ${reason}: ${count}`).join("")}{row.quality_statuses?.length?` · qualité: ${row.quality_statuses.join(", ")}`:""}{row.observed_research?` · recherche non certifiée ${row.observed_research.ranked_count}/${row.observed_research.unique_candidates} classés`:""}</span>)}</div>}
