@@ -31,11 +31,13 @@ class LedgerTests(unittest.TestCase):
             [(instrument, 5)], [(instrument, True)],
             [(uuid4(), instrument, "BUY", 5,
               datetime(2026, 12, 8, 18, tzinfo=timezone.utc),
-              "staged_unverified", "staged_unverified — simulation PAPER uniquement, non certifiée")],
+              "staged_unverified", "staged_unverified — simulation PAPER uniquement, non certifiée", "10.00", "0.50", 10)],
             [(order_id, instrument, "BUY", 1, date(2026, 12, 11),
               "staged_unverified", "staged_unverified — simulation PAPER uniquement, non certifiée")],
         ]
         result = snapshot(connection)
+        trade = result["recent_trades"][0]
+        self.assertEqual((trade["price_eur"], trade["fee_eur"], trade["slippage_bps"]), ("10.00", "0.50", 10))
         self.assertIn("staged_unverified", result["data_warning"])
         self.assertEqual(result["positions"][0]["quality_status"], "staged_unverified")
         self.assertIn("staged_unverified", result["positions"][0]["simulation_warning"])
